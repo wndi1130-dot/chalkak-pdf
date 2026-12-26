@@ -27,15 +27,19 @@ final class PaperFinder {
     }
 
     static Quad find(Context context, int w, int h, int[] colors) {
-        PaperCorners corners = null;
+        return find(context, w, h, colors, false);
+    }
+
+    static Quad find(Context context, int w, int h, int[] colors, boolean retry) {
+        if (!Detector.supported(w, h, colors)) return null;
         CornerSession session = context == null ? null : model(context);
         if (session != null && !Thread.currentThread().isInterrupted()) {
-            try { corners = session.predict(w, h, colors); }
+            try { return session.find(w, h, colors, retry); }
             catch (OrtException | RuntimeException | LinkageError | OutOfMemoryError e) {
                 android.util.Log.w("ChalkakScanner", "Frame analysis using edges");
             }
         }
-        return Detector.combine(w, h, colors, corners);
+        return Detector.find(w, h, colors);
     }
 
     static synchronized boolean ready() { return model != null; }

@@ -52,6 +52,7 @@ final class NeuralTest {
             System.out.println("Model-only proposals " + network + "/18; fused accurate " + correct + "/18");
             check(network > 0 && correct >= 16, "Model or fusion regression");
             occlusions(engine);
+            IlluminationTest.run(engine);
         }
         System.out.println("PASS heatmaps, blank rejection, desktop ONNX inference and fusion");
     }
@@ -91,7 +92,7 @@ final class NeuralTest {
                         | (int) ((v&255)*light);
             }
             Quad simple = Detector.find(width,height,rgb);
-            Quad match = Detector.combine(width,height,rgb,engine.predict(width,height,rgb));
+            Quad match = engine.find(width,height,rgb,false);
             if (simple != null && simple.distance(paper) < .055) baseline++;
             if (match != null && match.distance(paper) < .055) combined++;
             else if (match != null) unsafe++;

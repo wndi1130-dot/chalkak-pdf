@@ -34,6 +34,10 @@ public final class CoreTest {
             q = q.move(i % 4, random.nextFloat() * 1.4f - .2f, random.nextFloat() * 1.4f - .2f);
             check(Quad.valid(q.coordinates()) && q.aspect(300, 400) > 0, "Invalid drag " + i);
             int n = i % 4;
+            Quad moved = q.moveEdge(n, random.nextFloat()*2-1, random.nextFloat()*2-1);
+            check(Quad.valid(moved.coordinates()), "Crossed edge " + i);
+            for (int k : new int[]{(n + 2) & 3, (n + 3) & 3})
+                check(moved.x(k) == q.x(k) && moved.y(k) == q.y(k), "Opposite edge shifted");
             check(q.distance(q.rotated(n).rotated(4 - n)) < 0.000002, "Editor rotation mismatch");
         }
         Page page = new Page(UUID.randomUUID().toString(), null, Quad.FULL, 0, Page.Tone.PAPER, false);

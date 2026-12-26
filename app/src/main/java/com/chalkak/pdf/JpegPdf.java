@@ -35,6 +35,14 @@ final class JpegPdf {
                 || jpeg[jpeg.length - 2] != -1 || jpeg[jpeg.length - 1] != -39)
             throw new IOException("Missing JPEG data");
         int pw = width > height ? 842 : 595, ph = width > height ? 595 : 842;
+        double ratio = Math.max(width, height) / (double) Math.min(width, height);
+        if (ratio > 2.15) {
+            // Keep long receipts readable in fit-to-width viewers. Respect the PDF 1.4 page limit.
+            int longer = (int) Math.min(14400, Math.round(360 * ratio));
+            int shorter = Math.max(1, (int) Math.round(longer / ratio));
+            pw = width > height ? longer : shorter;
+            ph = width > height ? shorter : longer;
+        }
         double scale = Math.min((double) pw / width, (double) ph / height);
         double w = scale * width, h = scale * height;
         int page = 3 + 3 * pages;

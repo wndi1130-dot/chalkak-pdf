@@ -61,6 +61,13 @@ final class ArchiveChecks {
                     }
                 }
             }
+            Shelf imported = new Shelf(ctx, new File(ctx.getCacheDir(), "uri-checks")).archive();
+            imported.clear();
+            try {
+                IncomingPages picker = new IncomingPages(ctx, new android.os.CancellationSignal(), ignored -> {});
+                IncomingPages.Imported viaUri = picker.read(java.util.Collections.singletonList(published), imported);
+                check(viaUri.added == 2 && viaUri.hasPdf && imported.read().size() == 2, "Content URI import");
+            } finally { imported.clear(); }
             Library.Saved replay = lib.recover();
             check(replay != null && published.equals(replay.uri), "Export replay did not resume");
             lib.acknowledge();

@@ -9,8 +9,12 @@ import android.view.accessibility.AccessibilityNodeInfo;
 /** Live outline, non-destructive corner adjustment, and zoomable result share the same image coordinates. */
 final class DocumentView extends View {
     enum Use { LIVE, CROP, PREVIEW }
+    interface Meter { boolean at(float x, float y); }
+    Meter meter;
+    private long showFocusUntil;
+    private float focusX, focusY;
     private static final int NEXT = 0x02020001, LEFT = NEXT + 1, UP = NEXT + 2, RIGHT = NEXT + 3, DOWN = NEXT + 4;
-    private static final String[] NAMES = {"왼쪽 위", "오른쪽 위", "오른쪽 아래", "왼쪽 아래"};
+    private static final String[] NAMES = {"왼쪽 위 모서리", "오른쪽 위 모서리", "오른쪽 아래 모서리", "왼쪽 아래 모서리", "위쪽 변", "오른쪽 변", "아래쪽 변", "왼쪽 변"};
     private final Use use;
     private final float dp;
     private final RectF box = new RectF();
@@ -18,7 +22,7 @@ final class DocumentView extends View {
     private final ScaleGestureDetector pinch;
     private final GestureDetector doubleTap;
     private Bitmap image;
-    private Quad quad;
+    private Quad quad, dragStart;
     private int drag = -1, selected;
     private float downX, downY, dx, dy, zoom = 1;
     private float offsetX, offsetY;
@@ -81,6 +85,22 @@ final class DocumentView extends View {
     private float px(int i) { return box.left + box.width() * quad.x(i); }
     private float py(int i) { return box.top + box.height() * quad.y(i); }
 
+    private float hx(int i) { return i < 4 ? px(i) : (px(i-4) + px((i-3) & 3)) / 2; }
+    private float hy(int i) { return i < 4 ? py(i) : (py(i-4) + py((i-3) & 3)) / 2; }
+
+    private void thirds(Canvas c) {
+        for (int j = 0; j < 2; j++) for (int k = 1; k < 3; k++) {
+            float t = k / 3f;
+            int a = j, b = j+1, d = (j+3) & 3, e = j+2;
+            float x1 = px(a)*(1-t) + px(b)*t, y1 = py(a)*(1-t) + py(b)*t;
+            float x2 = px(d)*(1-t) + px(e)*t, y2 = py(d)*(1-t) + py(e)*t;
+            stroke(0x54000000, 1.5f);
+            c.drawLine(x1,y1,x2,y2,brush);
+            stroke(0xaaffffff, .65f);
+            c.drawLine(x1,y1,x2,y2,brush);
+        }
+    }
+
     private void stroke(int color, float width) {
         brush.setStyle(Paint.Style.STROKE);
         brush.setColor(color);
@@ -95,6 +115,13 @@ final class DocumentView extends View {
         brush.setStyle(Paint.Style.FILL);
         if (image != null) canvas.drawBitmap(image, null, box, brush);
         if (use == Use.PREVIEW) return;
+        if (use == Use.LIVE && android.os.SystemClock.elapsedRealtime() < showFocusUntil) {
+            stroke(Ui.INK, 4);
+            canvas.drawCircle(focusX, focusY, 23*dp, brush);
+            stroke(Ui.MINT, 2);
+            canvas.drawCircle(focusX, focusY, 23*dp, brush);
+            brush.setStyle(Paint.Style.FILL);
+        }
         if (quad == null) {
             if (use == Use.LIVE) {
                 float inset = 24 * dp;
@@ -121,6 +148,7 @@ final class DocumentView extends View {
             outside.setFillType(Path.FillType.EVEN_ODD);
             brush.setColor(0x9605131c);
             canvas.drawPath(outside, brush);
+            if (drag >= 0) thirds(canvas);
         } else {
             brush.setColor(0x1a3deeb6);
             canvas.drawPath(edge, brush);
@@ -141,11 +169,23 @@ final class DocumentView extends View {
                 canvas.drawCircle(px(i), py(i), 2.5f * dp, brush);
             }
         }
+        if (use == Use.CROP) for (int i = 0; i < 4; i++) {
+            int next = (i + 1) & 3;
+            float sx = px(next)-px(i), sy = py(next)-py(i);
+            float length = (float) Math.hypot(sx, sy);
+            if (length < 66*dp) continue;
+            float cx = hx(i+4), cy = hy(i+4);
+            float vx = sx * 10*dp / length, vy = sy * 10*dp / length;
+            stroke(Ui.INK, 7);
+            canvas.drawLine(cx-vx, cy-vy, cx+vx, cy+vy, brush);
+            stroke(drag == i+4 ? Color.WHITE : Ui.MINT, 4.5f);
+            canvas.drawLine(cx-vx, cy-vy, cx+vx, cy+vy, brush);
+        }
         if (drag >= 0 && image != null) loupe(canvas);
     }
 
     private void loupe(Canvas canvas) {
-        float radius = 48 * dp, x = px(drag), y = py(drag);
+        float radius = 48 * dp, x = hx(drag), y = hy(drag);
         float cx = Math.min(getWidth() - radius - 4 * dp, Math.max(radius + 4 * dp, x));
         float cy = y > 132 * dp ? y - 78 * dp : y + 88 * dp;
         Path lens = new Path();
@@ -169,7 +209,21 @@ final class DocumentView extends View {
     }
 
     @Override public boolean onTouchEvent(MotionEvent e) {
-        if (use == Use.LIVE || image == null) return false;
+        if (use == Use.LIVE) {
+            if (meter == null) return false;
+            if (e.getActionMasked() == MotionEvent.ACTION_UP && getWidth() > 0 && getHeight() > 0) {
+                performClick();
+                if (meter.at(e.getX()/getWidth(), e.getY()/getHeight())) {
+                    focusX = e.getX();
+                    focusY = e.getY();
+                    showFocusUntil = android.os.SystemClock.elapsedRealtime() + 950;
+                    invalidate();
+                    postInvalidateDelayed(970);
+                }
+            }
+            return true;
+        }
+        if (image == null) return false;
         float x = e.getX(), y = e.getY();
         if (use == Use.PREVIEW) {
             pinch.onTouchEvent(e);
@@ -195,19 +249,37 @@ final class DocumentView extends View {
                     double d = Math.hypot(px(i) - x, py(i) - y);
                     if (d < distance) { distance = d; drag = i; }
                 }
+                for (int i = 0; i < 4; i++) {
+                    int next = (i+1) & 3;
+                    if (Math.hypot(px(next)-px(i),py(next)-py(i)) < 66*dp) continue;
+                    double d = Math.hypot(hx(i+4)-x,hy(i+4)-y);
+                    if (d < Math.min(distance, 29*dp)) { distance = d; drag = i+4; }
+                }
                 if (drag < 0) return false;
                 selected = drag;
-                dx = px(drag) - x;
-                dy = py(drag) - y;
+                dragStart = quad;
+                downX = x;
+                downY = y;
+                dx = hx(drag) - x;
+                dy = hy(drag) - y;
                 break;
             case MotionEvent.ACTION_MOVE:
-                if (drag >= 0) quad = quad.move(drag, (x + dx - box.left) / box.width(), (y + dy - box.top) / box.height());
+                if (drag >= 4) {
+                    int side = drag - 4, next = (side + 1) & 3;
+                    float nx = (dragStart.y(side) - dragStart.y(next)) * box.height();
+                    float ny = (dragStart.x(next) - dragStart.x(side)) * box.width();
+                    float factor = ((x-downX)*nx + (y-downY)*ny) / Math.max(1, nx*nx + ny*ny);
+                    quad = dragStart.moveEdge(side, nx*factor / box.width(), ny*factor / box.height());
+                } else if (drag >= 0) {
+                    quad = quad.move(drag, (x + dx - box.left) / box.width(), (y + dy - box.top) / box.height());
+                }
                 break;
             case MotionEvent.ACTION_UP:
                 performClick();
                 drag = -1;
                 break;
             case MotionEvent.ACTION_CANCEL:
+                if (dragStart != null) quad = dragStart;
                 drag = -1;
                 break;
             default: break;
@@ -221,7 +293,7 @@ final class DocumentView extends View {
     @Override public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
         super.onInitializeAccessibilityNodeInfo(info);
         if (use == Use.CROP) {
-            String[] labels = {"다음 모서리", "왼쪽 이동", "위로 이동", "오른쪽 이동", "아래로 이동"};
+            String[] labels = {"다음 조절점", "왼쪽 이동", "위로 이동", "오른쪽 이동", "아래로 이동"};
             for (int i = 0; i < labels.length; i++)
                 info.addAction(new AccessibilityNodeInfo.AccessibilityAction(NEXT + i, labels[i]));
         } else if (use == Use.PREVIEW) {
@@ -235,12 +307,14 @@ final class DocumentView extends View {
             return true;
         }
         if (use == Use.CROP && quad != null && action >= NEXT && action <= DOWN) {
-            if (action == NEXT) selected = (selected + 1) % 4;
-            float x = quad.x(selected) + (action == LEFT ? -0.01f : action == RIGHT ? 0.01f : 0);
-            float y = quad.y(selected) + (action == UP ? -0.01f : action == DOWN ? 0.01f : 0);
-            quad = quad.move(selected, x, y);
-            setContentDescription(NAMES[selected] + " 모서리, 가로 " + Math.round(quad.x(selected) * 100)
-                    + " 세로 " + Math.round(quad.y(selected) * 100) + " 퍼센트");
+            if (action == NEXT) selected = (selected + 1) % 8;
+            float x = action == LEFT ? -0.01f : action == RIGHT ? 0.01f : 0;
+            float y = action == UP ? -0.01f : action == DOWN ? 0.01f : 0;
+            if (selected < 4) quad = quad.move(selected, quad.x(selected)+x, quad.y(selected)+y);
+            else quad = quad.moveEdge(selected-4, x, y);
+            fit();
+            setContentDescription(NAMES[selected] + ", 가로 " + Math.round(100*(hx(selected)-box.left)/box.width())
+                    + " 세로 " + Math.round(100*(hy(selected)-box.top)/box.height()) + " 퍼센트");
             invalidate();
             return true;
         }

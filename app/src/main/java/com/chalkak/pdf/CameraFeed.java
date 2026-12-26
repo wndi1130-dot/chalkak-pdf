@@ -5,9 +5,11 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.ImageFormat;
 import android.graphics.Matrix;
+import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
 import android.hardware.camera2.*;
 import android.hardware.camera2.params.OutputConfiguration;
+import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.Image;
@@ -32,6 +34,7 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
         default void aspect(float ratio) {}
         void ready(boolean hasFlash);
         void outline(Quad q);
+        default void guidance(ScanQuality.Advice advice) {}
         void captured(byte[] jpeg);
         void failed();
     }
@@ -56,8 +59,14 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
     private int sensorDegrees, holdingDegrees;
     private int displayTurn = -1;
     private float naturalRatio = 0.75f;
+    private float bufferRatio;
+    private Rect activeArray;
+    private boolean focusRegion, exposureRegion, singleFocus;
+    private MeteringRectangle[] metering;
+    private final Runnable resumeAutomatic = this::resetMetering;
     private Quad last;
-    private int misses;
+    private int misses, streak;
+    private long lastStrongAt;
 
     CameraFeed(Context context, TextureView view, Events events) {
         this.context = context;
@@ -124,9 +133,17 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
                 sensorDegrees = degrees == null ? 90 : degrees;
                 flashAvailable = Boolean.TRUE.equals(c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE));
                 int[] modes = c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
-                if (modes != null) for (int mode : modes)
+                if (modes != null) for (int mode : modes) {
                     if (mode == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) continuous = true;
-                naturalRatio = (float) stream.getWidth() / stream.getHeight();
+                    if (mode == CaptureRequest.CONTROL_AF_MODE_AUTO) singleFocus = true;
+                }
+                activeArray = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+                Integer af = c.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF);
+                Integer ae = c.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE);
+                focusRegion = singleFocus && af != null && af > 0;
+                exposureRegion = ae != null && ae > 0;
+                bufferRatio = (float) stream.getWidth() / stream.getHeight();
+                naturalRatio = bufferRatio;
                 if (sensorDegrees % 180 != 0) naturalRatio = 1f / naturalRatio;
                 transform(true);
                 texture.setDefaultBufferSize(stream.getWidth(), stream.getHeight());
@@ -179,7 +196,12 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
         CaptureRequest.Builder b = device.createCaptureRequest(template);
         b.addTarget(target);
         b.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
-        if (continuous) b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+        if (metering != null && focusRegion) b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO);
+        else if (continuous) b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+        if (metering != null) {
+            if (focusRegion) b.set(CaptureRequest.CONTROL_AF_REGIONS, metering);
+            if (exposureRegion) b.set(CaptureRequest.CONTROL_AE_REGIONS, metering);
+        }
         if (flashAvailable) b.set(CaptureRequest.FLASH_MODE,
                 torch ? CaptureRequest.FLASH_MODE_TORCH : CaptureRequest.FLASH_MODE_OFF);
         return b;
@@ -198,6 +220,46 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
                         main.postDelayed(inspect, 250);
                     }
                 }, main);
+    }
+
+    boolean meter(float x, float y) {
+        if (state != State.PREVIEW || !firstFrame || activeArray == null || (!focusRegion && !exposureRegion))
+            return false;
+        int[] r = ScanQuality.meteringBox(x, y, sensorDegrees / 90, Math.max(0, displayTurn),
+                activeArray.width(), activeArray.height(), bufferRatio);
+        main.removeCallbacks(resumeAutomatic);
+        try {
+            if (focusRegion && metering != null) {
+                CaptureRequest.Builder cancel = request(CameraDevice.TEMPLATE_PREVIEW, preview);
+                cancel.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);
+                session.capture(cancel.build(), null, main);
+            }
+            metering = new MeteringRectangle[]{new MeteringRectangle(r[0], r[1], r[2], r[3], 800)};
+            repeat();
+            if (focusRegion) {
+                CaptureRequest.Builder focus = request(CameraDevice.TEMPLATE_PREVIEW, preview);
+                focus.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START);
+                session.capture(focus.build(), null, main);
+            }
+            main.postDelayed(resumeAutomatic, 3000);
+            return true;
+        } catch (CameraAccessException | RuntimeException e) {
+            resetMetering();
+            return false;
+        }
+    }
+
+    private void resetMetering() {
+        if (state != State.PREVIEW) { metering = null; return; }
+        try {
+            if (focusRegion) {
+                CaptureRequest.Builder release = request(CameraDevice.TEMPLATE_PREVIEW, preview);
+                release.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);
+                session.capture(release.build(), null, main);
+            }
+            metering = null;
+            repeat();
+        } catch (CameraAccessException | RuntimeException e) { fail(); }
     }
 
     boolean toggleTorch() {
@@ -240,22 +302,39 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
         final Bitmap frame = sample;
         analysis.execute(() -> {
             Quad q;
-            try { q = PaperFinder.find(context.getApplicationContext(), frame.getWidth(), frame.getHeight(), Imaging.pixels(frame)); }
+            ScanQuality.Advice observation = ScanQuality.Advice.SEARCH;
+            try {
+                int[] colors = Imaging.pixels(frame);
+                q = PaperFinder.find(context.getApplicationContext(), frame.getWidth(), frame.getHeight(), colors);
+                observation = ScanQuality.advice(q, colors, frame.getWidth(), frame.getHeight());
+            }
             catch (RuntimeException e) { q = null; }
             finally { frame.recycle(); }
             final Quad next = q;
+            final ScanQuality.Advice advice = observation;
             main.post(() -> {
                 if (state != State.PREVIEW) return;
                 if (next == null) {
+                    streak = 0;
                     if (++misses >= 3) last = null;
                 } else {
                     misses = 0;
+                    streak = last != null && last.distance(next) < 0.035 ? streak + 1 : 1;
+                    lastStrongAt = android.os.SystemClock.elapsedRealtime();
                     last = last != null && last.distance(next) < 0.12 ? last.blend(next, 0.55f) : next;
                 }
                 events.outline(last);
+                if (last == null || next != null) events.guidance(advice);
                 main.postDelayed(inspect, 200);
             });
         });
+    }
+
+    Quad confirmedPreview() {
+        if (streak < 2 || last == null || holdingDegrees != 0 || displayTurn != Surface.ROTATION_0
+                || Math.abs(naturalRatio - 0.75f) > 0.02f
+                || android.os.SystemClock.elapsedRealtime() - lastStrongAt > 1400) return null;
+        return last;
     }
 
     boolean shoot() {
@@ -303,6 +382,7 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
         state = State.CLOSED;
         main.removeCallbacks(timeout);
         main.removeCallbacks(inspect);
+        main.removeCallbacks(resumeAutomatic);
         view.setSurfaceTextureListener(null);
         analysis.shutdownNow();
         rotation.disable();

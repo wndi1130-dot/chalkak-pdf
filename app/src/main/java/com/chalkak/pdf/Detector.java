@@ -15,9 +15,13 @@ final class Detector {
     private double bestRank;
     private final ExampleSink examples;
 
+    static boolean supported(int width, int height, int[] pixels) {
+        return width >= 24 && height >= 24 && width <= 1024 && height <= 1024
+                && pixels != null && pixels.length == width * height;
+    }
+
     private Detector(int width, int height, int[] rgb, ExampleSink examples) {
-        if (width < 24 || height < 24 || width > 1024 || height > 1024
-                || rgb.length != width * height) throw new IllegalArgumentException("Detector image dimensions");
+        if (!supported(width, height, rgb)) throw new IllegalArgumentException("Detector image dimensions");
         w = width;
         h = height;
         this.examples = examples;
@@ -54,12 +58,17 @@ final class Detector {
         Detector detector = new Detector(w, h, rgb, null);
         Quad edges = detector.detect();
         if (learned == null) return edges;
-        if (detector.percentile(0.96) - detector.percentile(0.04) < 7) return edges;
+        boolean lowContrast = detector.percentile(0.96) - detector.percentile(0.04) < 7;
         if (!plausible(learned.quad, w, h)) return edges;
         Quad snapped = detector.refine(learned.quad);
         Quad model = learned.quad.distance(snapped) < 0.014 ? snapped : learned.quad;
         if (edges != null && edges.distance(model) < 0.045) return edges;
         double support = detector.boundarySupport(model);
+        if (support < 0.58 || lowContrast) {
+            double chroma = detector.colorSupport(model, rgb);
+            if (lowContrast && chroma < 0.50) return edges;
+            support = Math.max(support, chroma);
+        }
         if (support < 0.22 || (learned.minimum < 0.47 && support < 0.58)) return edges;
         if (edges == null) return model;
         // Prefer a supported outer sheet to a photograph or table printed inside it.
@@ -67,6 +76,16 @@ final class Detector {
         if (encloses(model, edges) && learned.mean > 0.70) return model;
         return learned.minimum >= 0.65 && support >= 0.49
                 && Quad.area(model.coordinates()) > Quad.area(edges.coordinates()) * 0.90 ? model : edges;
+    }
+
+    static Quad verifyPreview(int w, int h, int[] rgb, Quad still, Quad preview) {
+        if (!supported(w, h, rgb) || preview == null || Math.abs(w / (double) h - 0.75) > 0.02 || !plausible(preview, w, h)) return still;
+        if (still != null && !encloses(preview, still)) return still;
+        Detector frame = new Detector(w, h, rgb, null);
+        Quad adjusted = frame.refine(preview);
+        if (preview.distance(adjusted) > .028) return still;
+        double supported = Math.max(frame.boundarySupport(adjusted), frame.colorSupport(adjusted, rgb));
+        return supported >= 0.58 ? adjusted : still;
     }
 
     private static boolean plausible(Quad q, int w, int h) {
@@ -82,7 +101,7 @@ final class Detector {
         return true;
     }
 
-    private static boolean encloses(Quad outer, Quad inner) {
+    static boolean encloses(Quad outer, Quad inner) {
         if (Quad.area(outer.coordinates()) < 1.08 * Quad.area(inner.coordinates())) return false;
         for (int i = 0; i < 4; i++) {
             int j = (i + 1) & 3;
@@ -93,6 +112,34 @@ final class Detector {
             }
         }
         return true;
+    }
+
+    private double colorSupport(Quad q, int[] colors) {
+        float[] p = q.pixels(w, h);
+        double samples = 0, radius = Math.max(3, Math.min(w, h) * 0.015);
+        for (int i = 0; i < 8; i += 2) {
+            int j = (i + 2) % 8;
+            double dx = p[j] - p[i], dy = p[j+1] - p[i+1];
+            double nx = -dy * radius / Math.hypot(dx, dy), ny = dx * radius / Math.hypot(dx, dy);
+            int red = 0, green = 0, blue = 0;
+            for (int k = 0; k < 28; k++) {
+                double t = 0.08 + k * 0.84 / 27;
+                double x = p[i] + t*dx, y = p[i+1] + t*dy;
+                int x0 = (int) (x-nx), x1 = (int) (x+nx), y0 = (int) (y-ny), y1 = (int) (y+ny);
+                if (x0 < 0 || x1 < 0 || x0 >= w || x1 >= w || y0 < 0 || y1 < 0 || y0 >= h || y1 >= h)
+                    continue;
+                int a = colors[y1*w+x1], b = colors[y0*w+x0];
+                red += signedStep(((a >> 16) & 255) - ((b >> 16) & 255));
+                green += signedStep(((a >> 8) & 255) - ((b >> 8) & 255));
+                blue += signedStep((a & 255) - (b & 255));
+            }
+            samples += Math.max(Math.abs(red), Math.max(Math.abs(green), Math.abs(blue)));
+        }
+        return samples / 112.0;
+    }
+
+    private static int signedStep(int difference) {
+        return difference > 5 ? 1 : difference < -5 ? -1 : 0;
     }
 
     private double boundarySupport(Quad q) {

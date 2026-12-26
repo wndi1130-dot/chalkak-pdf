@@ -36,6 +36,7 @@ public final class DeviceChecks extends Instrumentation {
             if (!evidence.isDirectory() && !evidence.mkdirs()) throw new IOException("No test space");
             if ("core".equals(mode)) core();
             else if ("archive".equals(mode)) ArchiveChecks.run(this);
+            else if ("import".equals(mode)) ImportChecks.run(this);
             else if ("capture-pdf".equals(mode)) new UiChecks(this).syntheticCapture();
             else if ("tray-ui".equals(mode)) new UiChecks(this).exerciseTray();
             else if ("recovery".equals(mode)) RecoveryChecks.run(this);

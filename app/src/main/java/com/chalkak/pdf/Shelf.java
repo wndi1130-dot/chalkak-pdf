@@ -102,11 +102,21 @@ final class Shelf {
         }
     }
 
-    Draft capture(Draft prev, boolean replace, byte[] jpeg) throws IOException {
+    Page prepare(byte[] jpeg) throws IOException { return prepare(jpeg, null); }
+
+    private Page prepare(byte[] jpeg, Quad hint) throws IOException {
         String id = UUID.randomUUID().toString();
         AtomicFile photo = new AtomicFile(new File(directory, id + ".jpg"));
         atomic(photo, stream -> stream.write(jpeg));
-        Page p = Imaging.analyze(context, photo.getBaseFile(), id);
+        return Imaging.analyze(context, photo.getBaseFile(), id, hint);
+    }
+
+    Draft capture(Draft prev, boolean replace, byte[] jpeg) throws IOException {
+        return capture(prev, replace, jpeg, null);
+    }
+
+    Draft capture(Draft prev, boolean replace, byte[] jpeg, Quad hint) throws IOException {
+        Page p = prepare(jpeg, hint);
         Draft next = replace ? prev.replace(p) : prev.add(p);
         save(next);
         return next;

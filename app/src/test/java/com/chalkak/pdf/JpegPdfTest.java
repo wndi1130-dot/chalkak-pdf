@@ -80,6 +80,12 @@ final class JpegPdfTest {
                 }, 1);
                 broken.add(second, 200, 300);
             });
+            ByteArrayOutputStream longPage = new ByteArrayOutputStream();
+            JpegPdf receipt = new JpegPdf(longPage, 1);
+            receipt.add(sheet(180, 1200, "Receipt"), 180, 1200);
+            receipt.finish();
+            check(longPage.toString("ISO-8859-1").contains("/MediaBox [0 0 360 2400]"), "Receipt paper size");
+            check(!Detector.supported(22, 560, new int[22 * 560]), "Extreme ratio should skip detection");
             Files.createDirectories(Paths.get("out"));
             Files.write(Paths.get("out/desktop-test.pdf"), data);
             System.out.println("PASS PDF: 2 orientations, 8 xref entries, JPEG integrity, locale, 5 errors");

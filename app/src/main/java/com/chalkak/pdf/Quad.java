@@ -44,6 +44,28 @@ final class Quad {
         return valid(next) ? new Quad(next) : this;
     }
 
+    Quad moveEdge(int side, float deltaX, float deltaY) {
+        if (!Float.isFinite(deltaX) || !Float.isFinite(deltaY)) return this;
+        int next = (side + 1) & 3;
+        float dx = Math.max(-Math.min(x(side), x(next)), Math.min(deltaX, 1 - Math.max(x(side), x(next))));
+        float dy = Math.max(-Math.min(y(side), y(next)), Math.min(deltaY, 1 - Math.max(y(side), y(next))));
+        // Preserve the opposite edge even if the finger travels across the document.
+        float low = 0, high = 1;
+        Quad result = this;
+        for (int tries = 0; tries < 13; tries++) {
+            float t = tries == 0 ? 1 : (low + high) * .5f;
+            float[] p = coordinates();
+            p[2*side] += dx*t; p[2*side+1] += dy*t;
+            p[2*next] += dx*t; p[2*next+1] += dy*t;
+            if (valid(p)) {
+                result = new Quad(p);
+                if (t == 1) return result;
+                low = t;
+            } else high = t;
+        }
+        return result;
+    }
+
     Quad rotated(int clockwise) {
         int turns = clockwise & 3;
         if (turns == 0 || equals(FULL)) return this;

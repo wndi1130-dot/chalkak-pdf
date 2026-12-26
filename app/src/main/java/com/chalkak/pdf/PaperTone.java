@@ -5,13 +5,16 @@ import java.util.Arrays;
 /** Estimates the paper white point per tile. The filter never synthesizes strokes. */
 final class PaperTone {
     private final int step, cols, rows;
-    private final int[] white;
+    private final int[] white, rWhite, gWhite, bWhite;
 
     PaperTone(int width, int height) {
         step = Math.max(24, Math.min(width, height) / 26);
         cols = (width + step - 1) / step;
         rows = (height + step - 1) / step;
         white = new int[cols * rows];
+        rWhite = new int[white.length];
+        gWhite = new int[white.length];
+        bWhite = new int[white.length];
     }
 
     static int gray(int rgb) {
@@ -29,8 +32,37 @@ final class PaperTone {
             int remaining = ((end - tx * step + 1) / 2) * ((length + 1) / 2) * 14 / 100;
             int level = 255;
             while (level > 0 && (remaining -= histogram[level]) >= 0) level--;
-            white[top / step * cols + tx] = Math.max(94, level);
+            int tile = top / step * cols + tx;
+            white[tile] = Math.max(94, level);
+            int red = 0, green = 0, blue = 0, total = 0;
+            for (int y = 0; y < length; y += 2) {
+                for (int x = tx * step; x < end; x += 2) {
+                    int p = pixels[y*width+x], light = gray(p);
+                    if (light < Math.max(70, level - 6)) continue;
+                    int rr = (p >> 16) & 255, gg = (p >> 8) & 255, bb = p & 255;
+                    // Deeply saturated ink is not a sample of the paper.
+                    if (Math.min(rr, Math.min(gg, bb)) * 3 < Math.max(rr, Math.max(gg, bb))) continue;
+                    red += rr;
+                    green += gg;
+                    blue += bb;
+                    total += light;
+                }
+            }
+            rWhite[tile] = channelRatio(red, total);
+            gWhite[tile] = channelRatio(green, total);
+            bWhite[tile] = channelRatio(blue, total);
         }
+    }
+
+    private static int channelRatio(long sum, long level) {
+        if (level == 0) return 256;
+        return (int) Math.max(105, Math.min(390, (sum * 256 + level / 2) / level));
+    }
+
+    private static int interpolate(int[] field, int low, int high, int l, int r, int dx, int dy) {
+        int a = field[low+l]*(256-dx) + field[low+r]*dx;
+        int b = field[high+l]*(256-dx) + field[high+r]*dx;
+        return (a*(256-dy) + b*dy) >> 16;
     }
 
     int stripHeight() { return step; }
@@ -50,7 +82,10 @@ final class PaperTone {
                 int level = (a * (256 - dy) + b * dy) >> 16;
                 int i = y * width + x, color = pixels[i];
                 int red = (color >> 16) & 255, green = (color >> 8) & 255, blue = color & 255;
-                int light = gray(color);
+                red = clamp((red * 256 + 128) / interpolate(rWhite, low, high, l, r, dx, dy));
+                green = clamp((green * 256 + 128) / interpolate(gWhite, low, high, l, r, dx, dy));
+                blue = clamp((blue * 256 + 128) / interpolate(bWhite, low, high, l, r, dx, dy));
+                int light = gray((red << 16) | (green << 8) | blue);
                 int target = clamp((light * 281 / level) - 27);
                 if (tone == Page.Tone.MONO) {
                     int v = clamp((target - 158) * 3 / 2 + 158);

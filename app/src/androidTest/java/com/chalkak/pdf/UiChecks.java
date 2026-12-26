@@ -183,9 +183,18 @@ final class UiChecks {
     private void tray(Shelf store) throws Exception {
         for (int i = 0; i < 3; i++) {
             byte[] fixture = DeviceChecks.fixture(i + 1);
-            ui(() -> { invoke("closeFeed"); activity.accept(fixture); return null; });
-            awaitImage(ScanActivity.Screen.REVIEW, 1);
-            ui(() -> { activity.keep(); activity.keep(); return null; });
+            boolean quick = i == 1;
+            ui(() -> {
+                invoke("closeFeed");
+                field("continuous").setBoolean(activity, quick);
+                field("currentHint").set(activity, ScanQuality.Advice.READY);
+                activity.accept(fixture);
+                return null;
+            });
+            if (!quick) {
+                awaitImage(ScanActivity.Screen.REVIEW, 1);
+                ui(() -> { activity.keep(); activity.keep(); return null; });
+            }
             int expected = i + 1;
             await("kept", () -> at(ScanActivity.Screen.CAMERA) && ((Draft) value("archive")).size() == expected);
         }
@@ -214,7 +223,17 @@ final class UiChecks {
             ui(() -> { activity.openTray(); return null; });
             await("retained", () -> at(ScanActivity.Screen.TRAY) && ((Selection) value("selection")).size() == 0);
             check(store.read().size() == 3, "Return to tray");
-            test.note("UI: store 3 singles, rapid repeated keep, select 3-1, export and retain all originals");
+            ui(() -> {
+                Selection active = (Selection) value("selection");
+                active.toggle(((Draft) value("archive")).current());
+                invoke("removeSelected");
+                return null;
+            });
+            await("remove", () -> at(ScanActivity.Screen.TRAY) && ((Draft) value("archive")).size() == 2);
+            ui(() -> { invoke("undoRemoval"); return null; });
+            await("restore", () -> at(ScanActivity.Screen.TRAY) && ((Draft) value("archive")).size() == 3);
+            check(store.read().size() == 3, "Undo did not restore archive");
+            test.note("UI: manual + continuous, rapid keep, select 3-1, export, preserve originals, undo delete");
         } finally {
             check(test.getTargetContext().getContentResolver().delete(result.uri, null, null) == 1, "release tray PDF");
         }
@@ -233,7 +252,9 @@ final class UiChecks {
         check(activity != null, "Camera activity");
         try {
             await("camera", () -> at(ScanActivity.Screen.CAMERA) && ((View) value("shutter")).isEnabled());
-            SystemClock.sleep(1500);
+            long until = SystemClock.elapsedRealtime() + 7000;
+            while (SystemClock.elapsedRealtime() < until && !ui(() -> ((DocumentView) value("guide")).outline() != null))
+                SystemClock.sleep(180);
             boolean overlay = ui(() -> ((DocumentView) value("guide")).outline() != null);
             ui(() -> { invoke("takePhoto"); return null; });
             awaitImage(ScanActivity.Screen.REVIEW, 1);
