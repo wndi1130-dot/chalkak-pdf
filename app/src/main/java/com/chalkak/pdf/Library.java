@@ -5,6 +5,7 @@ import android.content.ContentValues;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.pdf.PdfRenderer;
 import android.net.Uri;
 import android.os.Build;
@@ -86,28 +87,45 @@ final class Library {
         } catch (FileNotFoundException e) {
             if (journal.getBaseFile().exists() || new File(shelf.directory, "export.bak").exists()) throw e;
             return null;
+        } catch (EOFException | UTFDataFormatException e) {
+            // A truncated journal can never become readable again. Drop it so save() is not blocked.
+            journal.delete();
+            return null;
         }
-        if (!uri.toString().startsWith(MediaStore.Downloads.EXTERNAL_CONTENT_URI + "/"))
-            throw new IOException("Invalid export record");
+        if (!uri.toString().startsWith(MediaStore.Downloads.EXTERNAL_CONTENT_URI + "/")) {
+            journal.delete();
+            return null;
+        }
         try (Cursor c = includingPending(uri)) {
             if (c == null) throw new IOException("Download folder unavailable");
             if (c.moveToFirst()) {
-                if (c.getInt(0) == 0) {
-                    Saved saved = new Saved(uri, c.getString(1), count, c.getLong(2));
-                    if (!shelf.sameExport(revision)) {
-                        journal.delete();
-                        return null;
-                    }
-                    shelf.afterExport();
-                    return saved;
-                }
+                if (c.getInt(0) == 0) return published(uri, c.getString(1), count, c.getLong(2), revision);
                 // Only delete an unpublished row recorded by this app.
-                if (resolver.delete(uri, IS_PENDING + "=1", null) != 1)
-                    throw new IOException("Pending export still busy");
+                if (resolver.delete(uri, IS_PENDING + "=1", null) != 1) {
+                    // The row may have been removed, or published, since it was recorded.
+                    try (Cursor again = includingPending(uri)) {
+                        if (again == null) throw new IOException("Download folder unavailable");
+                        if (again.moveToFirst()) {
+                            if (again.getInt(0) == 0)
+                                return published(uri, again.getString(1), count, again.getLong(2), revision);
+                            throw new IOException("Pending export still busy");
+                        }
+                    }
+                }
             }
         }
         journal.delete();
         return null;
+    }
+
+    // A published export is only resumed while the draft it was made from is still the live one.
+    private Saved published(Uri uri, String name, int count, long bytes, String revision) throws IOException {
+        if (!shelf.sameExport(revision)) {
+            journal.delete();
+            return null;
+        }
+        shelf.afterExport();
+        return new Saved(uri, name, count, bytes);
     }
 
     Saved save(Draft draft, Progress progress) throws IOException {
@@ -172,18 +190,27 @@ final class Library {
     Bitmap cover(Saved saved) throws IOException {
         try (ParcelFileDescriptor fd = resolver.openFileDescriptor(saved.uri, "r")) {
             if (fd == null) throw new IOException("Missing PDF");
-            try (PdfRenderer pdf = new PdfRenderer(fd); PdfRenderer.Page page = pdf.openPage(0)) {
-                Bitmap bitmap = Bitmap.createBitmap(page.getWidth(), page.getHeight(), Bitmap.Config.ARGB_8888);
-                bitmap.eraseColor(Color.WHITE);
-                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
-                return bitmap;
+            try (PdfRenderer pdf = new PdfRenderer(fd)) {
+                if (pdf.getPageCount() < 1) throw new IOException("Empty PDF");
+                try (PdfRenderer.Page page = pdf.openPage(0)) {
+                    int width = page.getWidth(), height = page.getHeight();
+                    if (width < 1 || height < 1) throw new IOException("Empty PDF page");
+                    // A long receipt must not be rasterised at its full PDF size.
+                    int[] size = PageResolution.fit(width, height, 1600, Runtime.getRuntime().maxMemory(), false);
+                    Bitmap bitmap = Bitmap.createBitmap(size[0], size[1], Bitmap.Config.ARGB_8888);
+                    bitmap.eraseColor(Color.WHITE);
+                    Matrix matrix = new Matrix();
+                    matrix.setScale((float) size[0] / width, (float) size[1] / height);
+                    page.render(bitmap, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                    return bitmap;
+                }
             }
         }
     }
 
     Saved rename(Saved old, String label) throws IOException {
         String name = label.trim().replaceAll("(?i)\\.pdf$", "").trim();
-        if (name.isEmpty() || name.startsWith(".") || name.length() > 72
+        if (name.isEmpty() || name.startsWith(".") || name.endsWith(".") || name.length() > 72
                 || name.matches("(?s).*[\\\\/:*?\"<>|\\p{Cntrl}].*")) throw new IOException("Invalid file name");
         ContentValues v = new ContentValues();
         v.put(DISPLAY_NAME, name + ".pdf");

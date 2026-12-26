@@ -46,6 +46,7 @@ public final class ScanActivity extends Activity {
     private ImageButton light;
     private TextView hint;
     private boolean active, retaking, requesting, capturing, busy, stateCaptured;
+    private int busyId = -1;
     private volatile int version;
     private Shelf shelf, archiveStore;
     private Library archiveLibrary;
@@ -258,6 +259,7 @@ public final class ScanActivity extends Activity {
 
     private void page(Screen next) {
         if (screen == Screen.TRAY && next != Screen.TRAY) finishRemoval();
+        if (next != Screen.REVIEW && next != Screen.CROP) { undo = null; undoUntil = 0; }
         version++;
         closeFeed();
         if (archiveGrid != null) { archiveGrid.dispose(); archiveGrid = null; }
@@ -423,6 +425,7 @@ public final class ScanActivity extends Activity {
         light.setContentDescription("조명 켜기");
         currentHint = ScanQuality.Advice.SEARCH;
         hint.setText("카메라 준비 중");
+        hint.setTextColor(MUTED);
         feed = new CameraFeed(this, preview, new CameraFeed.Events() {
             @Override public void aspect(float ratio) {
                 lensRatio = ratio;
@@ -638,11 +641,18 @@ public final class ScanActivity extends Activity {
         int id = version;
         DOCUMENTS.execute(() -> {
             try {
-                Bitmap b = original ? Imaging.render(source.source(page), page.crop(Quad.FULL).tone(Page.Tone.COLOR), 1600)
-                        : Imaging.render(source.source(page), page, PageResolution.REVIEW);
+                Bitmap b;
+                if (original) {
+                    Page full = page.crop(Quad.FULL).tone(Page.Tone.COLOR);
+                    try { b = Imaging.render(source.source(page), full, 2400); }
+                    catch (OutOfMemoryError memoryPressure) { b = Imaging.render(source.source(page), full, 1600); }
+                } else {
+                    b = Imaging.render(source.source(page), page, PageResolution.REVIEW);
+                }
+                final Bitmap rendered = b;
                 main.post(() -> {
-                    if (!current(id)) { b.recycle(); return; }
-                    target.show(b, original ? target.outline() : null);
+                    if (!current(id)) { rendered.recycle(); return; }
+                    target.show(rendered, original ? target.outline() : null);
                 });
             } catch (IOException | RuntimeException | OutOfMemoryError e) {
                 main.post(() -> {
@@ -814,6 +824,7 @@ public final class ScanActivity extends Activity {
         CancellationSignal signal = new CancellationSignal();
         importSignal = signal;
         TextView info = ui.text("사진과 PDF 가져오는 중", 18, TEXT, true);
+        info.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         root.addView(new ProgressBar(this));
         ui.space(root, 18);
         root.addView(info);
@@ -1030,6 +1041,7 @@ public final class ScanActivity extends Activity {
         document.outline(p.crop.rotated(p.turns));
         render(p, document, true);
         TextView note = ui.text("모서리나 변의 가운데를 끌어 맞추세요", 14, MUTED, false);
+        note.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         document.onAdjustment = () -> note.setText("다시 찾기를 누르면 이 주변만 확인해요");
         ui.pad(note, 0, 12);
         root.addView(note, MATCH, WRAP);
@@ -1069,6 +1081,7 @@ public final class ScanActivity extends Activity {
         ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(snapshot.size());
         TextView info = ui.text("PDF 만드는 중", 18, TEXT, true);
+        info.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         root.addView(info, MATCH, WRAP);
         ui.space(root, 18);
         root.addView(progress, MATCH, ui.dp(12));
@@ -1110,9 +1123,10 @@ public final class ScanActivity extends Activity {
         first.setContentDescription("저장한 PDF의 첫 페이지");
         card.addView(first, ui.lp(MATCH, 0, 1));
         int id = version;
+        final Library owner = savedFromArchive ? archiveLibrary : library;
         DOCUMENTS.execute(() -> {
             try {
-                Bitmap cover = library.cover(result);
+                Bitmap cover = owner.cover(result);
                 main.post(() -> { if (current(id)) first.setImageBitmap(cover); else cover.recycle(); });
             } catch (IOException | RuntimeException | OutOfMemoryError ignored) { /* Actions remain available. */ }
         });
@@ -1145,7 +1159,7 @@ public final class ScanActivity extends Activity {
     }
 
     private void rename() {
-        if (busy) return;
+        if (busy || saved == null) return;
         EditText input = new EditText(this);
         input.setSingleLine();
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(72)});
@@ -1154,9 +1168,11 @@ public final class ScanActivity extends Activity {
         input.setHint("파일 이름");
         new AlertDialog.Builder(this).setTitle("PDF 이름 변경").setView(input)
                 .setNegativeButton("취소", null).setPositiveButton("변경", (d, i) -> {
+                    if (busy || saved == null) return;
                     String name = input.getText().toString();
                     Library.Saved old = saved;
-                    work(() -> library.rename(old, name), this::done, () -> toast("다른 파일 이름을 입력해 주세요."));
+                    Library owner = savedFromArchive ? archiveLibrary : library;
+                    work(() -> owner.rename(old, name), this::done, () -> toast("다른 파일 이름을 입력해 주세요."));
                 }).show();
     }
 
@@ -1220,17 +1236,33 @@ public final class ScanActivity extends Activity {
         if (busy) return;
         busy = true;
         int id = version;
+        busyId = id;
         DOCUMENTS.execute(() -> {
             try {
                 T value = operation.run();
                 main.post(() -> {
-                    if (current(id)) { busy = false; done.accept(value); }
+                    if (busyId == id) busy = false;
+                    if (current(id)) done.accept(value);
+                    resumeQueuedImport();
                 });
             } catch (IOException | RuntimeException | OutOfMemoryError e) {
                 android.util.Log.w("ChalkakCamera", "Document operation " + e.getClass().getSimpleName());
-                main.post(() -> { if (current(id)) { busy = false; error.run(); } });
+                main.post(() -> {
+                    if (busyId == id) busy = false;
+                    if (current(id)) error.run();
+                    resumeQueuedImport();
+                });
             }
         });
+    }
+
+    /** A picker result that arrived while work was running must not be dropped on the floor. */
+    private void resumeQueuedImport() {
+        if (busy || isFinishing() || isDestroyed() || queuedImport == null || draft.size() != 0) return;
+        if (screen != Screen.CAMERA && screen != Screen.PERMISSION && screen != Screen.TRAY) return;
+        java.util.List<Uri> files = queuedImport;
+        queuedImport = null;
+        importFiles(files);
     }
 
     private boolean current(int id) { return version == id && !isFinishing() && !isDestroyed(); }

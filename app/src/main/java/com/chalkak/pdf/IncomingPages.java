@@ -87,7 +87,10 @@ final class IncomingPages {
                     pdf = header.readInt() == 0x25504446;
                 }
                 if (pdf) appendPdf(temp);
-                else append(Imaging.load(temp, PageResolution.EXPORT), false);
+                else {
+                    if (pages.size() >= Draft.LIMIT) throw new IOException("Too many pages");
+                    append(Imaging.load(temp, PageResolution.EXPORT), false);
+                }
             }
             stop.throwIfCanceled();
             Draft batch = new Draft(pages, 0);
@@ -127,9 +130,8 @@ final class IncomingPages {
         Bitmap opaque = pixels;
         ByteArrayOutputStream encoded = new ByteArrayOutputStream();
         try {
+            if (pages.size() >= Draft.LIMIT) throw new IOException("Too many pages");
             stop.throwIfCanceled();
-            if (pages.size() >= Draft.LIMIT)
-                throw new IOException("Unsupported dimensions");
             if (!pdf && pixels.hasAlpha()) {
                 opaque = Bitmap.createBitmap(pixels.getWidth(), pixels.getHeight(), Bitmap.Config.ARGB_8888);
                 Canvas canvas = new Canvas(opaque);

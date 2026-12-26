@@ -131,10 +131,17 @@ final class Shelf {
 
     Draft capture(Draft prev, boolean replace, byte[] jpeg, Quad hint, boolean recovered) throws IOException {
         Page p = prepare(jpeg, hint, recovered);
-        if (recovered) p = new Page(p.id, p.detected, p.crop, p.turns, p.tone, p.blurry, true);
-        Draft next = replace ? prev.replace(p) : prev.add(p);
-        save(next);
-        return next;
+        try {
+            if (recovered) p = new Page(p.id, p.detected, p.crop, p.turns, p.tone, p.blurry, true);
+            // Retaking an empty draft adds a page instead of replacing a missing one.
+            boolean replacing = replace && prev.size() > 0;
+            Draft next = replacing ? prev.replace(p) : prev.add(p);
+            save(next);
+            return next;
+        } catch (IOException | RuntimeException | Error e) {
+            source(p).delete();
+            throw e;
+        }
     }
 
     void save(Draft draft) throws IOException {
@@ -187,8 +194,10 @@ final class Shelf {
                 boolean hasPrior = version >= 3 && in.readBoolean();
                 Quad prior = hasPrior ? quad(in) : null;
                 Page.Tone priorTone = hasPrior ? Page.Tone.valueOf(in.readUTF()) : null;
+                boolean priorReview = hasPrior && in.readBoolean();
+                boolean priorChecked = hasPrior && in.readBoolean();
                 Page page = new Page(id, detected, crop, turns, tone, blurry, review, checked,
-                        prior, priorTone, hasPrior && in.readBoolean(), hasPrior && in.readBoolean());
+                        prior, priorTone, priorReview, priorChecked);
                 if (!source(page).isFile()) throw new IOException("Original photo unavailable");
                 pages.add(page);
             }

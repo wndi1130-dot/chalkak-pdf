@@ -37,24 +37,55 @@ final class Lighting {
         return output;
     }
 
+    /**
+     * Exact sliding-window maximum along one strided line, using a monotonic deque of indices kept
+     * in a primitive ring buffer. Runs in O(length) for the whole line instead of O(length*radius).
+     */
+    private static void lineMax(int[] src, int srcStart, int srcStep, int length,
+                               int[] dst, int dstStart, int dstStep, int radius, int[] ring) {
+        int capacity = ring.length, head = 0, count = 0, right = -1;
+        for (int i = 0; i < length; i++) {
+            int want = Math.min(length - 1, i + radius);
+            while (right < want) {
+                right++;
+                int value = src[srcStart + right * srcStep];
+                while (count > 0) {
+                    int back = head + count - 1;
+                    if (back >= capacity) back -= capacity;
+                    if (src[srcStart + ring[back] * srcStep] > value) break;
+                    count--;
+                }
+                int slot = head + count;
+                if (slot >= capacity) slot -= capacity;
+                ring[slot] = right;
+                count++;
+            }
+            int left = Math.max(0, i - radius);
+            while (count > 0 && ring[head] < left) {
+                head++;
+                if (head == capacity) head = 0;
+                count--;
+            }
+            dst[dstStart + i * dstStep] = src[srcStart + ring[head] * srcStep];
+        }
+    }
+
     static int[] shadows(int[] rgb, int w, int h) {
         int radius = Math.max(3, Math.min(w, h) / 14);
         int[] gray = new int[rgb.length], horizontal = new int[rgb.length], out = new int[rgb.length];
         for (int i = 0; i < rgb.length; i++) gray[i] = PaperTone.gray(rgb[i]);
-        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
-            int high = 0;
-            for (int k = Math.max(0, x-radius); k <= Math.min(w-1, x+radius); k += 2)
-                high = Math.max(high, gray[y*w+k]);
-            horizontal[y*w+x] = high;
-        }
-        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
-            int high = 48;
-            for (int k = Math.max(0, y-radius); k <= Math.min(h-1, y+radius); k += 2)
-                high = Math.max(high, horizontal[k*w+x]);
-            int c = rgb[y*w+x], result = 0xff000000;
+        // The deque never holds more than 2*radius+1 live indices.
+        int[] ring = new int[2 * radius + 3];
+        for (int y = 0; y < h; y++)
+            lineMax(gray, y * w, 1, w, horizontal, y * w, 1, radius, ring);
+        for (int x = 0; x < w; x++)
+            lineMax(horizontal, x, w, h, out, x, w, radius, ring);
+        for (int i = 0; i < rgb.length; i++) {
+            int high = Math.max(48, out[i]);
+            int c = rgb[i], result = 0xff000000;
             for (int shift = 0; shift < 24; shift += 8)
                 result |= Math.min(255, ((c >> shift) & 255) * 234 / high) << shift;
-            out[y*w+x] = result;
+            out[i] = result;
         }
         return out;
     }

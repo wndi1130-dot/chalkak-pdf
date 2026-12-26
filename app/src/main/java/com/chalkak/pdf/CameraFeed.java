@@ -390,6 +390,7 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
                         android.util.Log.w("ChalkakCamera", "Still callback reason=" + failure.getReason()
                                 + " exposed=" + failure.wasImageCaptured());
                         if (!failure.wasImageCaptured()) recoverFrame();
+                        else if (shutterFrame != null) deadline(1500);
                     }
                 }
             }, main);

@@ -72,6 +72,7 @@ final class ArchiveGrid extends BaseAdapter {
 
         Tile() {
             panel.setTag(this);
+            number.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             int scale = context.getResources().getConfiguration().fontScale > 1.4f ? 245 : 224;
             panel.setLayoutParams(new GridView.LayoutParams(MATCH, ui.dp(scale)));
             panel.setBackground(ui.rounded(SURFACE, 16));

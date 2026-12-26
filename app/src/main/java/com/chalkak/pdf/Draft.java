@@ -68,6 +68,7 @@ final class Draft {
     }
 
     Draft replace(Page p) {
+        if (pages.isEmpty()) throw new IllegalStateException("Empty draft");
         List<Page> next = new ArrayList<>(pages);
         next.set(index, p);
         return new Draft(next, index);
@@ -80,6 +81,8 @@ final class Draft {
     }
 
     Draft move(int to) {
+        if (pages.isEmpty() || to < 0 || to >= pages.size())
+            throw new IllegalArgumentException("Page out of range");
         List<Page> next = new ArrayList<>(pages);
         next.add(to, next.remove(index));
         return new Draft(next, to);

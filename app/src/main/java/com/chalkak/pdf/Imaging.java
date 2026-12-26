@@ -152,13 +152,13 @@ final class Imaging {
     }
 
     static void append(JpegPdf pdf, File file, Page page) throws IOException {
-        Bitmap bitmap;
+        Bitmap bitmap = null;
         try { bitmap = render(file, page, PageResolution.EXPORT); }
         catch (OutOfMemoryError memoryPressure) { bitmap = render(file, page, 1920); }
         try {
             ByteArrayOutputStream stream = new ByteArrayOutputStream();
             if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 93, stream)) throw new IOException("JPEG failed");
             pdf.add(stream.toByteArray(), bitmap.getWidth(), bitmap.getHeight());
-        } finally { bitmap.recycle(); }
+        } finally { if (bitmap != null) bitmap.recycle(); }
     }
 }

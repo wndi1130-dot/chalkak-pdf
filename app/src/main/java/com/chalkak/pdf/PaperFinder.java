@@ -7,9 +7,12 @@ import java.io.*;
 
 /** Process-wide, lazily opened on a worker. An unavailable neural runtime leaves the edge detector usable. */
 final class PaperFinder {
+    /** A transient allocation failure must not disable the model for the rest of the session. */
+    private static final long RETRY_NANOS = 60_000_000_000L;
     private static CornerSession model;
     private static ForegroundSession foreground;
     private static boolean unavailable, noForeground;
+    private static long modelRetryAt, foregroundRetryAt;
 
     static final class Finding {
         final Quad outline;
@@ -33,11 +36,18 @@ final class PaperFinder {
         return bytes;
     }
 
+    private static boolean cooling(long until) { return until != 0 && System.nanoTime() - until < 0; }
+
     private static synchronized CornerSession model(Context context) {
-        if (model != null || unavailable) return model;
+        if (model != null || unavailable || cooling(modelRetryAt)) return model;
         try {
             model = new CornerSession(weights(context, "corners.onnx", 4_767_987));
-        } catch (IOException | OrtException | RuntimeException | LinkageError | OutOfMemoryError e) {
+            modelRetryAt = 0;
+        } catch (OutOfMemoryError e) {
+            // Memory pressure on a busy device: try again after a short cooldown.
+            modelRetryAt = System.nanoTime() + RETRY_NANOS;
+            android.util.Log.w("ChalkakScanner", "Corner model out of memory, will retry");
+        } catch (IOException | OrtException | RuntimeException | LinkageError e) {
             unavailable = !Thread.currentThread().isInterrupted();
             android.util.Log.w("ChalkakScanner", "Native corner model unavailable");
         }
@@ -45,10 +55,14 @@ final class PaperFinder {
     }
 
     private static synchronized ForegroundSession secondPass(Context context) {
-        if (foreground != null || noForeground) return foreground;
+        if (foreground != null || noForeground || cooling(foregroundRetryAt)) return foreground;
         try {
             foreground = new ForegroundSession(weights(context, "u2netp.onnx", 4_574_861));
-        } catch (IOException | OrtException | RuntimeException | LinkageError | OutOfMemoryError e) {
+            foregroundRetryAt = 0;
+        } catch (OutOfMemoryError e) {
+            foregroundRetryAt = System.nanoTime() + RETRY_NANOS;
+            android.util.Log.w("ChalkakScanner", "Foreground model out of memory, will retry");
+        } catch (IOException | OrtException | RuntimeException | LinkageError e) {
             noForeground = !Thread.currentThread().isInterrupted();
             android.util.Log.w("ChalkakScanner", "Using corner model without foreground model");
         }
@@ -74,7 +88,8 @@ final class PaperFinder {
         if (session != null && !Thread.currentThread().isInterrupted()) {
             PageBoundary proposals = null;
             try {
-                proposals = session.candidates(w, h, colors, retry);
+                // The viewfinder only needs the cheap exposures; stills keep the full search.
+                proposals = session.candidates(w, h, colors, retry, live);
                 boolean extra = live ? afterMiss && proposals.missing() : retry || proposals.wantsForeground();
                 if (extra && !Thread.currentThread().isInterrupted()) {
                     ForegroundSession region = secondPass(context);
@@ -102,8 +117,12 @@ final class PaperFinder {
             try { foreground.close(); } catch (OrtException ignored) { /* Nothing else owns the session. */ }
             foreground = null;
         }
-        if (model == null) return;
-        try { model.close(); } catch (OrtException ignored) { /* Closed by the runtime. */ }
-        model = null;
+        if (model != null) {
+            try { model.close(); } catch (OrtException ignored) { /* Closed by the runtime. */ }
+            model = null;
+        }
+        // Deterministic failures stay latched; only transient allocation failures are forgotten.
+        modelRetryAt = 0;
+        foregroundRetryAt = 0;
     }
 }

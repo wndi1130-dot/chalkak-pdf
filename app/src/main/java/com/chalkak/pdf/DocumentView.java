@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.*;
 import android.os.Bundle;
 import android.view.*;
+import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 /** Live outline, non-destructive corner adjustment, and zoomable result share the same image coordinates. */
@@ -56,7 +57,16 @@ final class DocumentView extends View {
         quad = q;
         zoom = 1;
         offsetX = offsetY = 0;
+        describe();
         invalidate();
+    }
+
+    /** PREVIEW announces the current zoom state so double tap intent stays discoverable. */
+    private void describe() {
+        if (use != Use.PREVIEW) return;
+        String text = zoom > 1.01f ? "확대됨. 두 번 눌러 원래 크기" : "스캔 미리보기. 두 번 눌러 확대";
+        CharSequence current = getContentDescription();
+        if (current == null || !text.contentEquals(current)) setContentDescription(text);
     }
 
     void outline(Quad q) { quad = q; adjusted = false; invalidate(); }
@@ -81,6 +91,7 @@ final class DocumentView extends View {
         offsetX = (offsetX - x + getWidth() / 2f) * z / zoom + x - getWidth() / 2f;
         offsetY = (offsetY - y + getHeight() / 2f) * z / zoom + y - getHeight() / 2f;
         zoom = z;
+        describe();
         invalidate();
     }
 
@@ -314,12 +325,27 @@ final class DocumentView extends View {
                 info.addAction(new AccessibilityNodeInfo.AccessibilityAction(NEXT + i, labels[i]));
         } else if (use == Use.PREVIEW) {
             info.addAction(new AccessibilityNodeInfo.AccessibilityAction(NEXT, "확대 또는 축소"));
+            if (zoom > 1.01f) {
+                String[] labels = {"왼쪽으로 이동", "위로 이동", "오른쪽으로 이동", "아래로 이동"};
+                for (int i = 0; i < labels.length; i++)
+                    info.addAction(new AccessibilityNodeInfo.AccessibilityAction(LEFT + i, labels[i]));
+            }
         }
     }
 
     @Override public boolean performAccessibilityAction(int action, Bundle args) {
         if (use == Use.PREVIEW && action == NEXT) {
             zoomAt(getWidth()/2f, getHeight()/2f, quickZoom());
+            return true;
+        }
+        if (use == Use.PREVIEW && zoom > 1.01f && action >= LEFT && action <= DOWN) {
+            float stepX = getWidth() * 0.5f, stepY = getHeight() * 0.5f;
+            if (action == LEFT) offsetX += stepX;
+            else if (action == RIGHT) offsetX -= stepX;
+            else if (action == UP) offsetY += stepY;
+            else offsetY -= stepY;
+            fit();
+            invalidate();
             return true;
         }
         if (use == Use.CROP && quad != null && action >= NEXT && action <= DOWN) {
@@ -332,6 +358,7 @@ final class DocumentView extends View {
             fit();
             setContentDescription(NAMES[selected] + ", 가로 " + Math.round(100*(hx(selected)-box.left)/box.width())
                     + " 세로 " + Math.round(100*(hy(selected)-box.top)/box.height()) + " 퍼센트");
+            sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_SELECTED);
             invalidate();
             return true;
         }

@@ -4,12 +4,13 @@ package com.chalkak.pdf;
 final class OutlineTracker {
     private Quad shown;
     private Quad pending;
+    private Quad anchor;
     private long lastSeen;
     private int stable;
     private int missed;
 
     void reset() {
-        shown = pending = null;
+        shown = pending = anchor = null;
         lastSeen = 0;
         stable = missed = 0;
     }
@@ -21,6 +22,7 @@ final class OutlineTracker {
         if (candidate == null) {
             stable = 0;
             pending = null;
+            anchor = null;
             if (++missed >= 3) shown = null;
             return shown;
         }
@@ -30,12 +32,15 @@ final class OutlineTracker {
             pending = candidate;
             return shown;
         }
-        if (pending != null && distance > .13 && pending.distance(candidate) > .065) {
-            // The phone is moving. Discard the old lock and follow the current sheet.
-            stable = 0;
-        }
         pending = null;
-        stable = distance < .035 ? stable + 1 : 1;
+        // Track total drift from the streak start so steady panning breaks lock while 1-frame jumps recover cleanly.
+        double drift = anchor == null ? 1 : anchor.distance(candidate);
+        if (distance < .035 && drift < .035) {
+            stable++;
+        } else {
+            stable = 1;
+            anchor = candidate;
+        }
         lastSeen = now;
         shown = distance < .12 ? shown.blend(candidate, .55f) : candidate;
         return shown;

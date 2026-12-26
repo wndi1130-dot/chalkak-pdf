@@ -91,6 +91,51 @@ final class Quad {
         return max;
     }
 
+    /** Same corner order, but started at corner {@code turns}. Validity is shift invariant. */
+    private Quad shifted(int turns) {
+        float[] p = new float[8];
+        for (int i = 0; i < 4; i++) {
+            int j = 2 * ((i + turns) & 3);
+            p[j] = x(i);
+            p[j + 1] = y(i);
+        }
+        return new Quad(p);
+    }
+
+    /**
+     * Worst corner error over the best cyclic shift. Two descriptions of one sheet that start at
+     * different corners are the same rectangle, so index-based distance must not call them a conflict.
+     */
+    double polygonDistance(Quad other) {
+        double best = Double.MAX_VALUE;
+        for (int shift = 0; shift < 4; shift++) {
+            double worst = 0;
+            for (int i = 0; i < 4; i++) {
+                int j = (i + shift) & 3;
+                worst = Math.max(worst, Math.hypot(x(i) - other.x(j), y(i) - other.y(j)));
+                if (worst >= best) break;
+            }
+            if (worst < best) best = worst;
+        }
+        return best;
+    }
+
+    /** The cyclic shift of this outline whose corner indices match {@code target} best. */
+    Quad alignTo(Quad target) {
+        int bestShift = 0;
+        double best = Double.MAX_VALUE;
+        for (int shift = 0; shift < 4; shift++) {
+            double worst = 0;
+            for (int i = 0; i < 4; i++) {
+                int j = (i + shift) & 3;
+                worst = Math.max(worst, Math.hypot(x(i) - target.x(j), y(i) - target.y(j)));
+                if (worst >= best) break;
+            }
+            if (worst < best) { best = worst; bestShift = shift; }
+        }
+        return bestShift == 0 ? this : shifted(bestShift);
+    }
+
     Quad blend(Quad newer, float weight) {
         float[] p = coordinates();
         for (int i = 0; i < 8; i++) p[i] += (newer.points[i] - p[i]) * weight;

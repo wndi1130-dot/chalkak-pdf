@@ -2,7 +2,7 @@ package com.chalkak.pdf;
 
 /** Each exposure can nominate a sheet. Require evidence from the photo as well as the corner peaks. */
 final class PageBoundary {
-    private static final int MAX_VOTES = 8;
+    private static final int MAX_VOTES = 12;
     private final int width, height;
     private final int[] colors;
     private final Detector detector;
@@ -15,16 +15,34 @@ final class PageBoundary {
         this.colors = colors;
         detector = new Detector(width, height, colors, null);
         Quad edges = detector.detect();
-        if (edges != null) add(new Candidate(edges, 0.74, 0.72, true));
+        if (edges != null) add(new Candidate(edges, 0.74, 0.72, true, false));
     }
 
-    void add(PaperCorners corners) {
+    void add(PaperCorners corners) { add(corners, false); }
+
+    void add(PaperCorners corners, boolean rotated) {
         if (corners == null || !Detector.plausible(corners.quad, width, height)) return;
         Quad fixed = detector.refine(corners.quad);
         Quad q = fixed.distance(corners.quad) < 0.014 ? fixed : corners.quad;
-        Candidate c = new Candidate(q, corners.mean, corners.minimum, false);
+        Candidate c = new Candidate(q, corners.mean, corners.minimum, false, rotated);
         if (c.support < 0.20 || (corners.minimum < 0.47 && c.support < 0.52)) return;
         add(c);
+    }
+
+    /**
+     * A rotated exposure reports the same sheet starting at another corner. Snap the corner
+     * indices onto a shape we already hold so the vote agrees with it instead of contradicting it.
+     */
+    Quad align(Quad q) {
+        if (q == null) return null;
+        Quad nearest = null;
+        double best = 0.08;
+        for (int i = 0; i < count; i++) {
+            Quad existing = candidates[i].q;
+            double delta = q.polygonDistance(existing);
+            if (delta < best) { best = delta; nearest = existing; }
+        }
+        return nearest == null ? q : q.alignTo(nearest);
     }
 
     private void add(Candidate candidate) {
@@ -34,13 +52,14 @@ final class PageBoundary {
     private final class Candidate {
         final Quad q;
         final double area, shape, support, weak, mean, minimum;
-        final boolean geometric;
+        final boolean geometric, rotated;
 
-        Candidate(Quad q, double mean, double minimum, boolean geometric) {
+        Candidate(Quad q, double mean, double minimum, boolean geometric, boolean rotated) {
             this.q = q;
             this.mean = mean;
             this.minimum = minimum;
             this.geometric = geometric;
+            this.rotated = rotated;
             area = Quad.area(q.coordinates());
             float[] p = q.pixels(width, height);
             double[] side = new double[4];
@@ -68,7 +87,8 @@ final class PageBoundary {
             for (int i = 0; i < count; i++) {
                 Candidate other = candidates[i];
                 if (other == this) continue;
-                double error = q.distance(other.q);
+                // Corner indices may legitimately start anywhere on the same sheet.
+                double error = q.polygonDistance(other.q);
                 if (error < .055) {
                     votes += Math.max(.20, 1-error/.055) * (other.geometric ? 1.4 : 1);
                 } else if (Detector.encloses(q, other.q) && support > .43) {
@@ -115,7 +135,8 @@ final class PageBoundary {
             if (count == 1) return a.certain() && a.area >= .27;
             for (int i = 0; i < j; i++) {
                 Candidate b = candidates[i];
-                if (a.q.distance(b.q) <= .035 && (a.certain() || b.certain() || (a.geometric || b.geometric)
+                if (a.q.polygonDistance(b.q) <= .035
+                        && (a.certain() || b.certain() || (a.geometric || b.geometric)
                         && Math.min(a.shape,b.shape) > .72 && Math.max(a.support,b.support) > .64)) return true;
             }
         }
@@ -138,14 +159,14 @@ final class PageBoundary {
         boolean lineMatch = false;
         for (int i=0;i<count;i++) {
             Candidate c = candidates[i];
-            if (c.geometric && c.q.distance(current)<.035) lineMatch=true;
+            if (c.geometric && c.q.polygonDistance(current)<.035) lineMatch=true;
         }
         // Edge checks and a neural heat map must support the same object, not adjacent panels.
         double fraction = Quad.area(current.coordinates());
         if (!lineMatch && fraction < .36 && current.aspect(width, height) > 1.1) return true;
         for (int i=0;i<count;i++) {
             Candidate c = candidates[i];
-            if (!c.geometric && c.q.distance(current) < .045 && c.minimum > .81 && c.shape > .73
+            if (!c.geometric && c.q.polygonDistance(current) < .045 && c.minimum > .81 && c.shape > .73
                     && c.support > .63 && c.weak > .53) return false;
         }
         return true;
@@ -157,24 +178,35 @@ final class PageBoundary {
         double fit = mask.fit(shape), oldFit = mask.fit(base);
         double separation = mask.perimeter(shape);
         if (fit < .65 && separation < .80) return base;
-        if (base != null && (fit < .89 || fit <= oldFit + .10)) return base;
+        // A near-complete mask that removes most of the residual error is real evidence, not noise.
+        boolean residualGain = base != null && fit >= .93 && (1.0 - fit) <= (1.0 - oldFit) * 0.55
+                && separation >= .82 && Detector.encloses(shape, base);
+        if (base != null && !residualGain && (fit < .89 || fit <= oldFit + .10)) return base;
         Quad aligned = detector.refine(shape);
-        if (shape.distance(aligned) < .036 && mask.fit(aligned) >= fit-.035) shape=aligned;
-        Candidate estimated = new Candidate(shape,fit,fit,false);
+        if (shape.distance(aligned) < .036 && mask.fit(aligned) >= fit-.035) {
+            shape = aligned;
+            fit = mask.fit(shape);
+            separation = mask.perimeter(shape);
+            residualGain = base != null && fit >= .93 && (1.0 - fit) <= (1.0 - oldFit) * 0.55
+                    && separation >= .82 && Detector.encloses(shape, base);
+            if (base != null && !residualGain && (fit < .89 || fit <= oldFit + .10)) return base;
+        }
+        Candidate estimated = new Candidate(shape,fit,fit,false,false);
         if (estimated.shape < .53 || estimated.support < .28) return base;
         if (base == null) {
             // A diffuse or cropped foreground blob alone cannot justify trimming the photo.
-            return (fit >= .88 && separation >= .58 || fit >= .78 && separation >= .71 || separation >= .82)
+            return (fit >= .88 && separation >= .58 || fit >= .78 && separation >= .71
+                    || fit >= .60 && separation >= .82)
                     && estimated.area >= .04 && estimated.weak >= .12 ? shape : null;
         }
-        if (base.distance(shape) < .035) return base;
+        if (!residualGain && base.polygonDistance(shape) < .035) return base;
         if (estimated.weak < .10 || (shortSide(shape) < shortSide(base)*.77 && shortSide(base) < .82)) return base;
         if (Detector.encloses(base, shape) && oldFit > .48) return base;
         double priorAspect = shortSide(base);
         if (priorAspect > .58 && priorAspect < .79 && shortSide(shape) < priorAspect-.065
                 && fit < .99 && oldFit > .6) return base;
-        if (Detector.encloses(shape, base) && separation > .68
-                && (fit >= .94 || (oldFit < .50 && fit > .89))) return shape;
+        if (residualGain || (Detector.encloses(shape, base) && separation > .68
+                && (fit >= .94 || (oldFit < .50 && fit > .89)))) return shape;
         if (fit > .95 && fit > oldFit + .12 && estimated.support > .44 && separation > .76
                 && estimated.area > Quad.area(base.coordinates())*.72) return shape;
         return base;
@@ -212,12 +244,13 @@ final class PageBoundary {
         if (boundary == null || continuesPastCrop(boundary)) return true;
         double ratio = shortSide(boundary);
         int agreement = 0;
-        boolean convincing=false, hasPeak=false, lineMatch=false;
+        boolean convincing=false, hasPeak=false, lineMatch=false, uprightMatch=false;
         double minimum=0, strength=0;
         for (int i=0;i<count;i++) {
             Candidate c = candidates[i];
             if (c.q.distance(boundary) >= .055) continue;
             agreement++;
+            if (!c.rotated) uprightMatch = true;
             if (!c.geometric) {
                 minimum=Math.max(minimum,c.minimum);
                 hasPeak |= c.minimum>=.74;
@@ -225,6 +258,7 @@ final class PageBoundary {
             strength=Math.max(strength,c.support);
             convincing |= c.certain() || c.geometric && c.support > .75 && c.weak > .40;
         }
+        if (agreement > 0 && !uprightMatch) return true;
         if (foreground != null) {
             double fit = foreground.fit(boundary), separation = foreground.perimeter(boundary);
             if (ratio > .88 && Quad.area(boundary.coordinates()) < .35) return true;
@@ -255,7 +289,7 @@ final class PageBoundary {
             if (other==best || other.geometric || best.geometric || Math.min(best.minimum,other.minimum)<.72)
                 continue;
             double relative=Math.min(best.area, other.area)/Math.max(best.area, other.area);
-            if (relative>.85 && best.q.distance(other.q)>.18
+            if (relative>.85 && best.q.polygonDistance(other.q)>.18
                     && !Detector.encloses(best.q,other.q) && !Detector.encloses(other.q,best.q)) return null;
         }
         if (!best.geometric && best.weak < .15 && best.support < .40 && best.minimum < .65) return null;

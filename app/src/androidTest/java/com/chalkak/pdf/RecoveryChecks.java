@@ -105,6 +105,36 @@ final class RecoveryChecks {
             try { lib.rename(saved, "a\r\nb"); }
             catch (IOException rejected) { invalidNameRejected = true; }
             if (!invalidNameRejected) problems.add("line break in file name");
+            boolean trailingDotRejected = false;
+            try { lib.rename(saved, "보고서."); }
+            catch (IOException rejected) { trailingDotRejected = true; }
+            if (!trailingDotRejected) problems.add("trailing dot in file name");
+            // Truncated export journal must self-heal instead of blocking future saves forever.
+            Shelf.atomic(journal, out -> out.writeByte(0x00));
+            check(lib.recover() == null && !journal.getBaseFile().exists(), "corrupt journal blocked recovery");
+            // Long receipt PDF cover must stay bounded instead of allocating a 14400px bitmap.
+            Shelf receiptShelf = new Shelf(new File(dir, "cover-test"));
+            Library receiptLib = new Library(resolver, receiptShelf);
+            Uri receiptUri = null;
+            try {
+                android.graphics.Bitmap strip = android.graphics.Bitmap.createBitmap(180, 7200,
+                        android.graphics.Bitmap.Config.ARGB_8888);
+                strip.eraseColor(android.graphics.Color.WHITE);
+                java.io.ByteArrayOutputStream stripJpg = new java.io.ByteArrayOutputStream();
+                check(strip.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, stripJpg), "receipt jpeg");
+                strip.recycle();
+                Draft receiptDraft = receiptShelf.capture(Draft.EMPTY, false, stripJpg.toByteArray());
+                Library.Saved receiptPdf = receiptLib.save(receiptDraft, n -> {});
+                receiptUri = receiptPdf.uri;
+                android.graphics.Bitmap cover = receiptLib.cover(receiptPdf);
+                try {
+                    check(Math.max(cover.getWidth(), cover.getHeight()) <= 1600, "long receipt cover not bounded");
+                } finally { cover.recycle(); }
+            } finally {
+                if (receiptUri != null) resolver.delete(receiptUri, null, null);
+                receiptLib.acknowledge();
+                receiptShelf.clear();
+            }
             android.graphics.Bitmap flat = android.graphics.Bitmap.createBitmap(320, 480,
                     android.graphics.Bitmap.Config.ARGB_8888);
             boolean rejected = false;

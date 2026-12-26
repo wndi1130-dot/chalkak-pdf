@@ -19,6 +19,7 @@ public final class CoreTest {
         DraftTest.run();
         tone();
         JpegPdfTest.run();
+        ImprovementsTest.run();
         accuracy();
     }
 
