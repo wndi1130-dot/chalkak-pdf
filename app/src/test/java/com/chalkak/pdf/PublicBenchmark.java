@@ -105,9 +105,9 @@ public final class PublicBenchmark {
                     .filter(n -> n.contains(subset) && n.endsWith(".jpg")).sorted().toList());
             if (extra) {
                 if (photos.size() != 655) throw new IOException("Unexpected dataset size");
-                Collections.shuffle(photos, new Random(3392871));
+                // This split is used only for regression testing; no parameter updates.
             }
-            for (int i=extra ? 200 : 0; i<photos.size(); i++) {
+            for (int i=0; i<photos.size(); i++) {
                 if (stats.count > 0 && stats.count % 50 == 0)
                     System.out.println("Processed " + stats.count + " images in " + subset);
                 String name = photos.get(i);
@@ -128,7 +128,7 @@ public final class PublicBenchmark {
                 }
             }
         }
-        stats.report(extra ? "FairScan additional sample" : "FairScan v2.1 validation", extra ? 455 : 180);
+        stats.report(extra ? "FairScan v2.1 train" : "FairScan v2.1 validation", extra ? 655 : 180);
     }
 
     private static String field(byte[] bytes, int start, int limit) {
@@ -139,7 +139,8 @@ public final class PublicBenchmark {
 
     private static void sample(List<Frame> clip, List<Frame> selected) {
         if (clip.isEmpty()) return;
-        for (double t : new double[]{.28,.68}) selected.add(clip.get((int)(t*clip.size())));
+        // Keep extra positions apart from the two frames used while tuning the detector.
+        for (double t : new double[]{.28,.68,.10,.90}) selected.add(clip.get((int)(t*clip.size())));
         clip.clear();
     }
 
@@ -175,13 +176,16 @@ public final class PublicBenchmark {
             }
             sample(clip,chosen);
         }
-        for (Frame frame : chosen) {
-            if (stats.count > 0 && stats.count % 50 == 0) System.out.println("Processed " + stats.count + " SmartDoc frames");
+        Stats additional = new Stats();
+        for (int index=0;index<chosen.size();index++) {
+            Frame frame = chosen.get(index);
+            if (index > 0 && index % 100 == 0) System.out.println("Processed " + index + " SmartDoc frames");
             float[] points = Objects.requireNonNull(truth.get(frame.path));
             Photo photo = read(new ByteArrayInputStream(frame.bytes));
-            score(photo,(i,x,y) -> inside(points,x,y),stats);
+            score(photo,(i,x,y) -> inside(points,x,y),index%4 < 2 ? stats : additional);
         }
         stats.report("SmartDoc 2015 subset", 300);
+        additional.report("SmartDoc 2015 new positions", 300);
     }
 
     public static void main(String[] args) throws Exception {

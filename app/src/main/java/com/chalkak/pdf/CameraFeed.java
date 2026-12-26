@@ -59,7 +59,7 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
     private Bitmap shutterFrame;
     private Quad shutterOutline;
     private int frameRotation, streamLongEdge;
-    private boolean clickPlayed;
+    private long soundReleaseAt;
     private boolean flashAvailable, torch, continuous;
     private int sensorDegrees, holdingDegrees;
     private int displayTurn = -1;
@@ -354,8 +354,8 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
     }
 
     private void click() {
-        if (clickPlayed) return;
-        clickPlayed = true;
+        if (soundReleaseAt != 0) return;
+        soundReleaseAt = android.os.SystemClock.uptimeMillis() + 1200;
         sound.play(MediaActionSound.SHUTTER_CLICK);
     }
 
@@ -415,6 +415,7 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
             return;
         }
         if (data.length < 4 || data[0] != -1 || data[1] != -40) { recoverFrame(); return; }
+        click();
         close();
         events.captured(data);
     }
@@ -440,7 +441,8 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
         if (device != null) device.close();
         if (reader != null) reader.close();
         if (preview != null) preview.release();
-        sound.release();
+        // MediaActionSound starts playback asynchronously. Closing the camera should not cut it short.
+        if (soundReleaseAt == 0 || !main.postAtTime(sound::release, soundReleaseAt)) sound.release();
     }
 
     @Override public void onSurfaceTextureAvailable(SurfaceTexture t, int w, int h) { open(t); }

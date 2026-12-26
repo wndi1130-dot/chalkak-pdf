@@ -135,6 +135,14 @@ final class PageBoundary {
         // A compact panel in a photo can be just the illustration on a book cover.
         double ratio = shortSide(current);
         if (ratio > .81 || ratio < .52) return true;
+        boolean lineMatch = false;
+        for (int i=0;i<count;i++) {
+            Candidate c = candidates[i];
+            if (c.geometric && c.q.distance(current)<.035) lineMatch=true;
+        }
+        // Edge checks and a neural heat map must support the same object, not adjacent panels.
+        double fraction = Quad.area(current.coordinates());
+        if (!lineMatch && fraction < .36 && current.aspect(width, height) > 1.1) return true;
         for (int i=0;i<count;i++) {
             Candidate c = candidates[i];
             if (!c.geometric && c.q.distance(current) < .045 && c.minimum > .81 && c.shape > .73
@@ -156,7 +164,7 @@ final class PageBoundary {
         if (estimated.shape < .53 || estimated.support < .28) return base;
         if (base == null) {
             // A diffuse or cropped foreground blob alone cannot justify trimming the photo.
-            return (fit >= .88 && separation >= .58 || fit >= .82 && separation >= .65 || separation >= .82)
+            return (fit >= .88 && separation >= .58 || fit >= .78 && separation >= .71 || separation >= .82)
                     && estimated.area >= .04 && estimated.weak >= .12 ? shape : null;
         }
         if (base.distance(shape) < .035) return base;
@@ -203,22 +211,34 @@ final class PageBoundary {
     boolean reviewSuggested(Quad boundary, PageMask foreground) {
         if (boundary == null || continuesPastCrop(boundary)) return true;
         double ratio = shortSide(boundary);
-        if (foreground != null) {
-            double fit = foreground.fit(boundary), separation = foreground.perimeter(boundary);
-            if (fit < .865 || separation < .60) return true;
-            if (fit >= .955 && separation >= .88 && ratio >= .53 && ratio <= .80) return false;
-            if (ratio > .88 && Quad.area(boundary.coordinates()) < .23) return true;
-        }
         int agreement = 0;
-        boolean convincing = false;
+        boolean convincing=false, hasPeak=false, lineMatch=false;
+        double minimum=0, strength=0;
         for (int i=0;i<count;i++) {
             Candidate c = candidates[i];
             if (c.q.distance(boundary) >= .055) continue;
             agreement++;
-            if (c.certain() || c.geometric && c.support > .75 && c.weak > .40) convincing=true;
+            if (!c.geometric) {
+                minimum=Math.max(minimum,c.minimum);
+                hasPeak |= c.minimum>=.74;
+            } else lineMatch=true;
+            strength=Math.max(strength,c.support);
+            convincing |= c.certain() || c.geometric && c.support > .75 && c.weak > .40;
         }
-        if (agreement == 0) return true;
-        return !convincing && agreement < 2;
+        if (foreground != null) {
+            double fit = foreground.fit(boundary), separation = foreground.perimeter(boundary);
+            if (ratio > .88 && Quad.area(boundary.coordinates()) < .35) return true;
+            if (fit < .86 || separation < .60) {
+                if (fit<.40 && agreement>=2 && minimum>.84 && strength>.8 && lineMatch) return false;
+                if (fit<.55 && convincing && minimum>.87 && ratio>=.53 && ratio<.74 && !lineMatch) return false;
+                return true;
+            }
+            if (fit>.955 && separation>.86 && ratio>=.52 && ratio<=.82
+                    && (hasPeak || agreement>=2 || (agreement==0 && Quad.area(boundary.coordinates())>.24)))
+                return false;
+        }
+        if (agreement==0 || (agreement==1 && !hasPeak && !lineMatch)) return true;
+        return !convincing && agreement<2;
     }
 
     Quad best() {

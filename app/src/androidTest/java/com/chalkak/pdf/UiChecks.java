@@ -294,8 +294,12 @@ final class UiChecks {
                 SystemClock.sleep(180);
             boolean overlay = ui(() -> ((DocumentView) value("guide")).outline() != null);
             Quad hint = ui(() -> ((DocumentView) value("guide")).outline());
+            CameraFeed activeFeed = ui(() -> (CameraFeed) value("feed"));
             ui(() -> { invoke("takePhoto"); return null; });
             awaitImage(ScanActivity.Screen.REVIEW, 1);
+            Field feedback = CameraFeed.class.getDeclaredField("soundReleaseAt");
+            feedback.setAccessible(true);
+            check(feedback.getLong(activeFeed)>0, "A delivered photo missed shutter feedback");
             Draft d = ui(() -> (Draft) value("draft"));
             boolean cropped = d.current().detected != null;
             BitmapFactory.Options dimensions = new BitmapFactory.Options();
