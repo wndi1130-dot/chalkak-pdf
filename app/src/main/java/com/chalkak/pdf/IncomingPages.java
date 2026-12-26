@@ -87,7 +87,7 @@ final class IncomingPages {
                     pdf = header.readInt() == 0x25504446;
                 }
                 if (pdf) appendPdf(temp);
-                else append(Imaging.load(temp, 3000), false);
+                else append(Imaging.load(temp, PageResolution.EXPORT), false);
             }
             stop.throwIfCanceled();
             Draft batch = new Draft(pages, 0);
@@ -111,9 +111,8 @@ final class IncomingPages {
                 try (PdfRenderer.Page source = renderer.openPage(page)) {
                     int w = source.getWidth(), h = source.getHeight();
                     if (w < 1 || h < 1) throw new IOException("Empty PDF page");
-                    double scale = 2560.0 / Math.max(w, h);
-                    Bitmap pixels = Bitmap.createBitmap(Math.max(1, (int) Math.round(w * scale)),
-                            Math.max(1, (int) Math.round(h * scale)), Bitmap.Config.ARGB_8888);
+                    int[] target = PageResolution.fit(w, h, PageResolution.EXPORT, Runtime.getRuntime().maxMemory(), true);
+                    Bitmap pixels = Bitmap.createBitmap(target[0], target[1], Bitmap.Config.ARGB_8888);
                     try {
                         pixels.eraseColor(Color.WHITE);
                         source.render(pixels, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);

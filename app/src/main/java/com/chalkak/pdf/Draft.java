@@ -18,6 +18,17 @@ final class Draft {
         index = selected;
     }
 
+    int checksNeeded() {
+        int total = 0;
+        for (Page p : pages) if (p.needsCheck()) total++;
+        return total;
+    }
+
+    int position(String id) {
+        for (int i=0;i<pages.size();i++) if (pages.get(i).id.equals(id)) return i;
+        return -1;
+    }
+
     String revision() {
         StringBuilder key = new StringBuilder();
         for (Page p : pages) {

@@ -41,6 +41,14 @@ public final class DeviceChecks extends Instrumentation {
             else if ("tray-ui".equals(mode)) new UiChecks(this).exerciseTray();
             else if ("recovery".equals(mode)) RecoveryChecks.run(this);
             else if ("ui".equals(mode)) new UiChecks(this).exercise(false);
+            else if ("large".equals(mode) || "large-tray".equals(mode)) {
+                check("ranchu".equals(android.os.Build.HARDWARE) || "goldfish".equals(android.os.Build.HARDWARE),
+                        "Large type check requires the test emulator");
+                check(ctx.getResources().getConfiguration().fontScale > 1.9f, "Font scale not applied");
+                if ("large-tray".equals(mode)) new UiChecks(this).exerciseTray();
+                else new UiChecks(this).exercise(false);
+                note("Large type 200%: actual bounds and accessible button names verified");
+            }
             else if ("camera".equals(mode)) new UiChecks(this).exercise(true);
             else if ("cleanup".equals(mode)) cleanup();
             else throw new IllegalArgumentException("Unknown check");

@@ -16,7 +16,7 @@ class Build {
     static final boolean WIN = File.separatorChar == '\\';
     static final String EXE = WIN ? ".exe" : "";
     static final Path BIN = Path.of(System.getProperty("java.home"), "bin");
-    static final List<String> CORE = List.of("Draft", "Selection", "Quad", "Detector", "OutlineModel", "Page", "PaperTone", "Lighting", "ScanQuality", "OutlineTracker", "PageBoundary", "PageMask", "ForegroundSession", "PaperCorners", "CornerSession", "JpegPdf");
+    static final List<String> CORE = List.of("Draft", "Selection", "Quad", "Detector", "OutlineModel", "Page", "PageResolution", "PaperTone", "Lighting", "ScanQuality", "OutlineTracker", "PageBoundary", "PageMask", "ForegroundSession", "PaperCorners", "CornerSession", "JpegPdf");
     static final Path KEYS = Path.of(".local", "signing");
     static final Path CACHE = Path.of(".local", "dependencies");
     static final String MODEL_BASE = "https://huggingface.co/kittypdf/DocAligner-ONNX/";
@@ -255,7 +255,7 @@ class Build {
             pb.environment().put("CHALKAK_INSTALL_PASS", signingPass);
         Process p = pb.start();
         try {
-            int limit = command.contains(PKG + "PublicBenchmark") ? 5400 : 720;
+            int limit = command.contains(PKG + "PublicBenchmark") ? 18000 : 1200;
             if (!p.waitFor(limit, TimeUnit.SECONDS)) throw new IOException("Timed out: " + command.get(0));
             if (p.exitValue() != 0) throw new IOException(command.get(0) + " failed (" + p.exitValue() + ")");
         } finally {

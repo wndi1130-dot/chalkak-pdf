@@ -49,7 +49,7 @@ final class ForegroundChecks {
         check(tracker.confirmed(3400)==null && tracker.confirmed(200)==null,"Stale and clock rollback");
         Page uncertain = new Page(UUID.randomUUID().toString(),sheet,sheet,0,Page.Tone.PAPER,false,true);
         check(!ScanQuality.canKeep(uncertain), "Unverified page stored automatically");
-        check(uncertain.rotate().review && !uncertain.crop(sheet).review, "Review flag must follow manual crop");
+        check(uncertain.rotate().review && !uncertain.crop(sheet).needsCheck(), "Review flag must follow manual crop");
         System.out.println("PASS preview stability, stale frames and review before auto-keep");
     }
 }

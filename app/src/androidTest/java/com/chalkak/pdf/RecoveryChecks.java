@@ -60,6 +60,19 @@ final class RecoveryChecks {
             check(shelf.read().current().id.equals(beforeUpgrade.id), "Legacy draft not readable");
             check(index.renameTo(bak), "create legacy backup-only window");
             if (shelf.read().size() != 1) problems.add("backup-only draft");
+            Shelf.atomic(new AtomicFile(index), out -> {
+                out.writeInt(2);
+                out.writeInt(0);
+                out.writeInt(1);
+                out.writeUTF(beforeUpgrade.id);
+                out.writeBoolean(false);
+                for (float edge : beforeUpgrade.crop.coordinates()) out.writeFloat(edge);
+                out.writeInt(beforeUpgrade.turns);
+                out.writeUTF(beforeUpgrade.tone.name());
+                out.writeBoolean(false);
+                out.writeBoolean(true);
+            });
+            check(shelf.read().current().needsCheck(), "Prior release did not retain warning");
             if (bak.exists()) check(bak.renameTo(index), "restore fixture");
             for (boolean legacy : new boolean[]{false, true}) {
                 ContentValues info = new ContentValues();

@@ -11,7 +11,7 @@ import java.util.UUID;
 
 /** Owned by the single document worker. Commit the page index before pruning any previous JPEG. */
 final class Shelf {
-    private static final int VERSION = 2;
+    private static final int VERSION = 3;
     final File directory;
     private final AtomicFile index;
 
@@ -147,6 +147,14 @@ final class Shelf {
                 s.writeUTF(p.tone.name());
                 s.writeBoolean(p.blurry);
                 s.writeBoolean(p.review);
+                s.writeBoolean(p.checked);
+                s.writeBoolean(p.priorCrop != null);
+                if (p.priorCrop != null) {
+                    for (float v : p.priorCrop.coordinates()) s.writeFloat(v);
+                    s.writeUTF(p.priorTone.name());
+                    s.writeBoolean(p.priorReview);
+                    s.writeBoolean(p.priorChecked);
+                }
             }
         });
     }
@@ -160,13 +168,22 @@ final class Shelf {
     Draft read() throws IOException {
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(index.openRead()))) {
             int version = in.readInt();
-            if (version != 1 && version != VERSION) throw new IOException("Unknown draft format");
+            if (version < 1 || version > VERSION) throw new IOException("Unknown draft format");
             int selected = in.readInt(), n = in.readInt();
             if (n < 0 || n > (persistent ? Draft.ARCHIVE_CAPACITY : Draft.LIMIT)) throw new IOException("Invalid page count");
             ArrayList<Page> pages = new ArrayList<>();
             for (int i = 0; i < n; i++) {
-                Page page = new Page(in.readUTF(), in.readBoolean() ? quad(in) : null, quad(in),
-                        in.readInt(), Page.Tone.valueOf(in.readUTF()), in.readBoolean(), version >= 2 && in.readBoolean());
+                String id = in.readUTF();
+                Quad detected = in.readBoolean() ? quad(in) : null, crop = quad(in);
+                int turns = in.readInt();
+                Page.Tone tone = Page.Tone.valueOf(in.readUTF());
+                boolean blurry = in.readBoolean(), review = version >= 2 ? in.readBoolean() : detected == null;
+                boolean checked = version >= 3 && in.readBoolean();
+                boolean hasPrior = version >= 3 && in.readBoolean();
+                Quad prior = hasPrior ? quad(in) : null;
+                Page.Tone priorTone = hasPrior ? Page.Tone.valueOf(in.readUTF()) : null;
+                Page page = new Page(id, detected, crop, turns, tone, blurry, review, checked,
+                        prior, priorTone, hasPrior && in.readBoolean(), hasPrior && in.readBoolean());
                 if (!source(page).isFile()) throw new IOException("Original photo unavailable");
                 pages.add(page);
             }

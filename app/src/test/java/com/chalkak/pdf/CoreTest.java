@@ -10,6 +10,9 @@ import static com.chalkak.pdf.JpegPdfTest.check;
 public final class CoreTest {
     public static void main(String[] args) throws Exception {
         geometry();
+        outputResolution();
+        restorePoint();
+        BlurReviewTest.run();
         SelectionTest.run();
         NeuralTest.run();
         ForegroundChecks.run();
@@ -17,6 +20,43 @@ public final class CoreTest {
         tone();
         JpegPdfTest.run();
         accuracy();
+    }
+
+    private static void outputResolution() {
+        int[] receipt = PageResolution.fit(1080, 12000, PageResolution.EXPORT, 256L<<20, false);
+        check(receipt[0] >= 860 && receipt[1] >= 9500, "Receipt was reduced to a narrow strip");
+        int[] regular = PageResolution.fit(3264, 2448, PageResolution.EXPORT, 256L<<20, false);
+        check(regular[0] == 3264 && regular[1] == 2448, "Unnecessary downsampling");
+        Random random = new Random(90103);
+        for (int i=0;i<3000;i++) {
+            int w = 1+random.nextInt(100000), h = 1+random.nextInt(100000);
+            long max = i%3==0 ? 9_000_000 : i%3==1 ? 6_400_000 : 3_600_000;
+            int limit = i%4 == 0 ? PageResolution.REVIEW : PageResolution.EXPORT;
+            int[] wh = PageResolution.fit(w,h,limit,(i%3==0?256L:i%3==1?192L:96L)<<20,false);
+            check(wh[0]>0 && wh[0]<=w && wh[1]>0 && wh[1]<=h && Math.max(wh[0],wh[1])<=limit,
+                    "Size outside bounds");
+            check((long)wh[0]*wh[1]<=max, "Budget exceeded");
+        }
+        System.out.println("PASS resolution: letter, long receipt and 3000 size constraints");
+    }
+
+    private static void restorePoint() {
+        Quad q = new Quad(.10f,.14f,.88f,.12f,.92f,.89f,.12f,.90f);
+        Page edited = new Page(UUID.randomUUID().toString(), q, q.move(1,.854f,.08f),
+                3, Page.Tone.MONO, false, true);
+        Page all = edited.wholeOrPrevious();
+        check(all.crop.equals(Quad.FULL) && all.tone == Page.Tone.COLOR, "Full photo");
+        Page back = all.rotate().wholeOrPrevious();
+        check(back.crop.equals(edited.crop) && back.tone==edited.tone && back.turns==0 && back.needsCheck(),
+                "Restore lost previous custom edit or dismissed review");
+        check(!back.checked().needsCheck(), "Review not acknowledged");
+        Page accepted = new Page(edited.id,q,q,0,Page.Tone.PAPER,true,true).checked();
+        check(!accepted.wholeOrPrevious().wholeOrPrevious().needsCheck(), "Lost acknowledgement");
+        Draft list = Draft.EMPTY.add(edited);
+        check(list.checksNeeded()==1 && list.position(edited.id)==0 && list.position("missing")==-1,
+                "Unresolved count");
+        check(list.replace(edited.checked()).checksNeeded()==0, "Still marked after confirmation");
+        System.out.println("PASS review: reversible original, manual corner edit, rotation and acknowledgement");
     }
 
     private static void geometry() {

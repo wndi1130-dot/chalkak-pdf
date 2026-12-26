@@ -10,6 +10,10 @@ permissions:
 
 jobs:
   android:
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 34, 36]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -38,10 +42,10 @@ jobs:
           if [[ -c /dev/kvm && ! -w /dev/kvm ]]; then
             sudo setfacl -m "u:$(id -un):rw" /dev/kvm
           fi
-      - name: Test camera, archive, recovery and PDF export on Android 14
+      - name: Test camera, archive, recovery and PDF export on Android API ${{ matrix.api }}
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
-          api-level: 34
+          api-level: ${{ matrix.api }}
           target: default
           arch: x86_64
           profile: pixel_5

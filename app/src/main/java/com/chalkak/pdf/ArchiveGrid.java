@@ -63,6 +63,7 @@ final class ArchiveGrid extends BaseAdapter {
         final FrameLayout thumbnail = new FrameLayout(context);
         final ImageView image = new ImageView(context);
         final TextView badge = ui.text("", 14, INK, true);
+        final TextView check = ui.text("! 확인", 12, INK, true);
         final TextView number = ui.text("", 14, TEXT, true);
         final TextView edit = ui.link("편집", null, () -> actions.edit(index()));
         volatile String pageId;
@@ -78,8 +79,17 @@ final class ArchiveGrid extends BaseAdapter {
             image.setScaleType(ImageView.ScaleType.FIT_CENTER);
             image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             thumbnail.addView(image, MATCH, MATCH);
+            check.setBackground(ui.rounded(WARN, 9));
+            check.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            ui.pad(check, 6, 4);
+            FrameLayout.LayoutParams flag = new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.START | Gravity.TOP);
+            flag.topMargin = flag.leftMargin = ui.dp(6);
+            thumbnail.addView(check, flag);
             badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            FrameLayout.LayoutParams badgeSize = new FrameLayout.LayoutParams(ui.dp(31), ui.dp(31), Gravity.END | Gravity.TOP);
+            FrameLayout.LayoutParams badgeSize = new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.END | Gravity.TOP);
+            badge.setMinWidth(ui.dp(31));
+            badge.setMinHeight(ui.dp(31));
+            ui.pad(badge, 5, 3);
             badgeSize.topMargin = badgeSize.rightMargin = ui.dp(5);
             thumbnail.addView(badge, badgeSize);
             ui.action(thumbnail, Color.TRANSPARENT, 12, () -> actions.toggle(getItem(index())));
@@ -97,7 +107,9 @@ final class ArchiveGrid extends BaseAdapter {
             boolean selected = pos != null;
             number.setText((index + 1) + "번");
             edit.setContentDescription((index + 1) + "번 사진 편집");
-            thumbnail.setContentDescription((index + 1) + "번 사진, " + (selected ? pos + "번째 선택됨" : "선택 안 됨"));
+            check.setVisibility(page.needsCheck() ? View.VISIBLE : View.GONE);
+            thumbnail.setContentDescription((index + 1) + "번 사진, " + (selected ? pos + "번째 선택됨" : "선택 안 됨")
+                    + (page.needsCheck() ? ", 테두리나 흐림 확인 필요" : ""));
             thumbnail.setSelected(selected);
             GradientDrawable outline = ui.rounded(Color.TRANSPARENT, 16);
             outline.setStroke(ui.dp(2), selected ? MINT : SURFACE);

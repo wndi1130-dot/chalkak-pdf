@@ -19,12 +19,12 @@ public final class PublicBenchmark {
     private interface Truth { boolean contains(int pixel, double x, double y); }
 
     private static final class Stats {
-        int count, pass, manual, cut, warnings, extra;
+        int count, pass, manual, cut, warnings, extra, unflagged;
 
         void report(String name, int expected) {
             if (count != expected) throw new AssertionError("Unrecognized dataset: " + count);
-            System.out.printf(Locale.ROOT, "%s: n=%d pass=%d manual=%d cut=%d review=%d extra=%d%n",
-                    name, count, pass, manual, cut, warnings, extra);
+            System.out.printf(Locale.ROOT, "%s: n=%d pass=%d manual=%d cut=%d review=%d extra=%d unflagged=%d%n",
+                    name, count, pass, manual, cut, warnings, extra, unflagged);
         }
     }
 
@@ -77,7 +77,8 @@ public final class PublicBenchmark {
         Quad selected = mask == null ? evidence.best() : evidence.withMask(mask);
         stats.count++;
         if (selected == null) { stats.manual++; return; }
-        if (evidence.reviewSuggested(selected, mask)) stats.warnings++;
+        boolean warning = evidence.reviewSuggested(selected, mask);
+        if (warning) stats.warnings++;
         float[] p = selected.coordinates();
         int common = 0, expected = 0, predicted = 0;
         for (int i = 0; i < w*h; i += 3) {
@@ -90,15 +91,25 @@ public final class PublicBenchmark {
         double iou = common / (double) Math.max(1, expected + predicted - common);
         double recall = common / (double) Math.max(1, expected);
         if (iou >= .90 && recall >= .93) stats.pass++;
-        if (recall < .85) stats.cut++;
+        if (recall < .85) {
+            stats.cut++;
+            if (!warning) stats.unflagged++;
+        }
     }
 
-    private void fairScan(Path path) throws Exception {
+    private void fairScan(Path path, boolean extra) throws Exception {
         Stats stats = new Stats();
         try (ZipFile zip = new ZipFile(path.toFile())) {
-            List<String> photos = zip.stream().map(ZipEntry::getName)
-                    .filter(n -> n.contains("/val/images/") && n.endsWith(".jpg")).sorted().toList();
-            for (int i=1; i<photos.size(); i+=2) {
+            String subset = extra ? "/train/images/" : "/val/images/";
+            List<String> photos = new ArrayList<>(zip.stream().map(ZipEntry::getName)
+                    .filter(n -> n.contains(subset) && n.endsWith(".jpg")).sorted().toList());
+            if (extra) {
+                if (photos.size() != 655) throw new IOException("Unexpected dataset size");
+                Collections.shuffle(photos, new Random(3392871));
+            }
+            for (int i=extra ? 200 : 0; i<photos.size(); i++) {
+                if (stats.count > 0 && stats.count % 50 == 0)
+                    System.out.println("Processed " + stats.count + " images in " + subset);
                 String name = photos.get(i);
                 String paired = name.replace("/images/", "/masks/").replace(".jpg", ".png");
                 try (InputStream image = zip.getInputStream(zip.getEntry(name));
@@ -117,7 +128,7 @@ public final class PublicBenchmark {
                 }
             }
         }
-        stats.report("FairScan v2.1", 90);
+        stats.report(extra ? "FairScan additional sample" : "FairScan v2.1 validation", extra ? 455 : 180);
     }
 
     private static String field(byte[] bytes, int start, int limit) {
@@ -143,7 +154,7 @@ public final class PublicBenchmark {
                 String name = field(header,0,100);
                 int size = Integer.parseInt(field(header,124,12),8);
                 if (size < 0 || size > 12_000_000) throw new IOException("Unexpected tar entry");
-                if (name.matches("background0[1-5]/[a-z]+00[45]/frame_[0-9]{4}\\.jpeg")) {
+                if (name.matches("background0[1-5]/[a-z]+00[1-5]/frame_[0-9]{4}\\.jpeg")) {
                     String sequence = name.substring(0,name.lastIndexOf('/'));
                     if (!sequence.equals(last)) { sample(clip,chosen); last = sequence; }
                     clip.add(new Frame(name,stream.readNBytes(size)));
@@ -153,7 +164,6 @@ public final class PublicBenchmark {
                         reader.readLine();
                         for (String row; (row=reader.readLine())!=null;) {
                             String[] f = row.split(",");
-                            if (Integer.parseInt(f[6]) < 3) continue;
                             int[] index = {11,12,17,18,15,16,13,14};
                             float[] xy = new float[8];
                             for (int i=0; i<8; i++) xy[i]=Float.parseFloat(f[index[i]])/(i%2==0 ? 1920 : 1080);
@@ -166,11 +176,12 @@ public final class PublicBenchmark {
             sample(clip,chosen);
         }
         for (Frame frame : chosen) {
+            if (stats.count > 0 && stats.count % 50 == 0) System.out.println("Processed " + stats.count + " SmartDoc frames");
             float[] points = Objects.requireNonNull(truth.get(frame.path));
             Photo photo = read(new ByteArrayInputStream(frame.bytes));
             score(photo,(i,x,y) -> inside(points,x,y),stats);
         }
-        stats.report("SmartDoc 2015 subset", 120);
+        stats.report("SmartDoc 2015 subset", 300);
     }
 
     public static void main(String[] args) throws Exception {
@@ -179,7 +190,8 @@ public final class PublicBenchmark {
         try (CornerSession model = new CornerSession(Files.readAllBytes(cache.resolve("corners.onnx")));
              ForegroundSession regions = new ForegroundSession(Files.readAllBytes(cache.resolve("u2netp.onnx")))) {
             PublicBenchmark runner = new PublicBenchmark(model,regions);
-            runner.fairScan(Path.of(args[0]));
+            runner.fairScan(Path.of(args[0]), false);
+            runner.fairScan(Path.of(args[0]), true);
             runner.smartDoc(Path.of(args[1]));
         }
     }

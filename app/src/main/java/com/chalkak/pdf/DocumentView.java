@@ -45,7 +45,7 @@ final class DocumentView extends View {
         doubleTap = new GestureDetector(ctx, new GestureDetector.SimpleOnGestureListener() {
             @Override public boolean onDown(MotionEvent e) { return true; }
             @Override public boolean onDoubleTap(MotionEvent e) {
-                zoomAt(e.getX(), e.getY(), zoom > 1 ? 1 : 2.5f);
+                zoomAt(e.getX(), e.getY(), quickZoom());
                 return true;
             }
         });
@@ -69,8 +69,15 @@ final class DocumentView extends View {
     Quad outline() { return quad; }
     boolean loaded() { return image != null; }
 
+    private float quickZoom() {
+        if (zoom > 1) return 1;
+        fit();
+        float fillWidth = (getWidth() - 16 * dp) / Math.max(1, box.width());
+        return Math.min(12, Math.max(2.5f, fillWidth));
+    }
+
     private void zoomAt(float x, float y, float next) {
-        float z = Math.max(1, Math.min(5, next));
+        float z = Math.max(1, Math.min(12, next));
         offsetX = (offsetX - x + getWidth() / 2f) * z / zoom + x - getWidth() / 2f;
         offsetY = (offsetY - y + getHeight() / 2f) * z / zoom + y - getHeight() / 2f;
         zoom = z;
@@ -312,7 +319,7 @@ final class DocumentView extends View {
 
     @Override public boolean performAccessibilityAction(int action, Bundle args) {
         if (use == Use.PREVIEW && action == NEXT) {
-            zoomAt(getWidth()/2f, getHeight()/2f, zoom > 1 ? 1 : 2.5f);
+            zoomAt(getWidth()/2f, getHeight()/2f, quickZoom());
             return true;
         }
         if (use == Use.CROP && quad != null && action >= NEXT && action <= DOWN) {

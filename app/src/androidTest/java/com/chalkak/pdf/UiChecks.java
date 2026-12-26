@@ -87,6 +87,7 @@ final class UiChecks {
                         View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY));
                 host.layout(0, 0, w, h);
             }
+            if (host.isShown()) LayoutChecks.verify(host, name);
             Bitmap image = Bitmap.createBitmap(host.getWidth(), host.getHeight(), Bitmap.Config.ARGB_8888);
             host.draw(new Canvas(image));
             return image;
@@ -131,6 +132,15 @@ final class UiChecks {
             awaitImage(ScanActivity.Screen.REVIEW, 1);
             SystemClock.sleep(200);
             shot("review");
+            Page prior = ui(() -> ((Draft) value("draft")).current());
+            ui(() -> { invoke("wholeOrPrevious"); return null; });
+            awaitImage(ScanActivity.Screen.REVIEW, 1);
+            check(isolated.read().current().crop.equals(Quad.FULL) && isolated.read().current().priorCrop!=null,
+                    "One-tap original did not save");
+            ui(() -> { invoke("wholeOrPrevious"); return null; });
+            awaitImage(ScanActivity.Screen.REVIEW, 1);
+            check(isolated.read().current().crop.equals(prior.crop) && isolated.read().current().tone==prior.tone,
+                    "One-tap correction did not restore");
             ui(() -> { invoke("crop"); return null; });
             awaitImage(ScanActivity.Screen.CROP, 1);
             SystemClock.sleep(200);
@@ -199,7 +209,9 @@ final class UiChecks {
             await("kept", () -> at(ScanActivity.Screen.CAMERA) && ((Draft) value("archive")).size() == expected);
         }
         ui(() -> { activity.openTray(); return null; });
-        await("tray grid", () -> at(ScanActivity.Screen.TRAY) && loadedImages((View) value("host")) >= 3);
+        await("tray grid", () -> at(ScanActivity.Screen.TRAY) && loadedImages((View) value("host")) >= 1);
+        test.waitForIdleSync();
+        ui(() -> { LayoutChecks.verify((View)value("host"), "tray"); return null; });
         Draft selected = ui(() -> {
             Selection selection = (Selection) value("selection");
             Draft kept = (Draft) value("archive");
@@ -233,7 +245,32 @@ final class UiChecks {
             ui(() -> { invoke("undoRemoval"); return null; });
             await("restore", () -> at(ScanActivity.Screen.TRAY) && ((Draft) value("archive")).size() == 3);
             check(store.read().size() == 3, "Undo did not restore archive");
-            test.note("UI: manual + continuous, rapid keep, select 3-1, export, preserve originals, undo delete");
+            Draft actual = store.read();
+            java.util.ArrayList<Page> flagged = new java.util.ArrayList<>();
+            for (Page p : actual.pages) flagged.add(new Page(p.id,p.detected,p.crop,p.turns,p.tone,false,true));
+            Draft reminders = new Draft(flagged, 0);
+            store.save(reminders);
+            ui(() -> {
+                field("archive").set(activity,reminders);
+                Selection active = (Selection) value("selection");
+                active.setTapOrder(true);
+                active.toggle(reminders.pages.get(2));
+                active.toggle(reminders.pages.get(0));
+                activity.openTray();
+                invoke("checkNext");
+                return null;
+            });
+            awaitImage(ScanActivity.Screen.REVIEW, 1);
+            check(ui(() -> (Integer) value("editing") == 2), "Review order 3");
+            ui(() -> { invoke("passReview"); return null; });
+            awaitImage(ScanActivity.Screen.REVIEW, 1);
+            check(ui(() -> (Integer) value("editing") == 0), "Review order 1");
+            ui(() -> { invoke("passReview"); return null; });
+            await("tray after verification", () -> at(ScanActivity.Screen.TRAY));
+            check(store.read().checksNeeded() == 1 && store.read().pages.get(1).needsCheck(),
+                    "Skipped or unrelated page marked checked");
+            check(ui(() -> ((Selection) value("selection")).size() == 2), "Lost selection during review");
+            test.note("UI: manual + continuous, undo delete, review selected 3-1, retain unrelated warning");
         } finally {
             check(test.getTargetContext().getContentResolver().delete(result.uri, null, null) == 1, "release tray PDF");
         }

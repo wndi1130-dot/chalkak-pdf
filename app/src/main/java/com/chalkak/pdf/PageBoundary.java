@@ -137,8 +137,8 @@ final class PageBoundary {
         if (ratio > .81 || ratio < .52) return true;
         for (int i=0;i<count;i++) {
             Candidate c = candidates[i];
-            if (!c.geometric && c.q.distance(current)<.045 && c.minimum > .66 && c.shape > .68
-                    && c.support > .50 && c.weak > .22) return false;
+            if (!c.geometric && c.q.distance(current) < .045 && c.minimum > .81 && c.shape > .73
+                    && c.support > .63 && c.weak > .53) return false;
         }
         return true;
     }
@@ -149,26 +149,66 @@ final class PageBoundary {
         double fit = mask.fit(shape), oldFit = mask.fit(base);
         double separation = mask.perimeter(shape);
         if (fit < .65 && separation < .80) return base;
-        if (base != null && (fit < .92 || fit <= oldFit + .10)) return base;
+        if (base != null && (fit < .89 || fit <= oldFit + .10)) return base;
         Quad aligned = detector.refine(shape);
         if (shape.distance(aligned) < .036 && mask.fit(aligned) >= fit-.035) shape=aligned;
         Candidate estimated = new Candidate(shape,fit,fit,false);
         if (estimated.shape < .53 || estimated.support < .28) return base;
         if (base == null) {
-            return (fit >= .79 || separation >= .82) && estimated.area >= .04 ? shape : null;
+            // A diffuse or cropped foreground blob alone cannot justify trimming the photo.
+            return (fit >= .88 && separation >= .58 || fit >= .82 && separation >= .65 || separation >= .82)
+                    && estimated.area >= .04 && estimated.weak >= .12 ? shape : null;
         }
         if (base.distance(shape) < .035) return base;
         if (estimated.weak < .10 || (shortSide(shape) < shortSide(base)*.77 && shortSide(base) < .82)) return base;
         if (Detector.encloses(base, shape) && oldFit > .48) return base;
-        if (Detector.encloses(shape, base) && fit >= .94 && separation > .70) return shape;
+        double priorAspect = shortSide(base);
+        if (priorAspect > .58 && priorAspect < .79 && shortSide(shape) < priorAspect-.065
+                && fit < .99 && oldFit > .6) return base;
+        if (Detector.encloses(shape, base) && separation > .68
+                && (fit >= .94 || (oldFit < .50 && fit > .89))) return shape;
         if (fit > .95 && fit > oldFit + .12 && estimated.support > .44 && separation > .76
                 && estimated.area > Quad.area(base.coordinates())*.72) return shape;
         return base;
     }
 
+    // If both sides continue well beyond the chosen corner, the "edge" may be an
+    // illustration, binding or shadow. Do not guess a new crop without user input.
+    private int extension(float[] p, int from, int to) {
+        double x=p[2*from], y=p[2*from+1], dx=p[2*to]-x, dy=p[2*to+1]-y;
+        double reach=Math.min(width,height)*.020 / Math.hypot(dx,dy);
+        double nx=-dy*reach, ny=dx*reach;
+        int bright=0, dark=0;
+        for (int n=0;n<16;n++) {
+            double t=1.05+n*.02, u=x+t*dx, v=y+t*dy;
+            int ax=(int)(u+nx), ay=(int)(v+ny), bx=(int)(u-nx), by=(int)(v-ny);
+            if (ax<0 || bx<0 || ay<0 || by<0 || ax>=width || bx>=width || ay>=height || by>=height) continue;
+            int delta=PaperTone.gray(colors[ay*width+ax])-PaperTone.gray(colors[by*width+bx]);
+            if (delta>15) bright++;
+            if (delta< -15) dark++;
+        }
+        return Math.max(bright,dark);
+    }
+
+    private boolean continuesPastCrop(Quad q) {
+        float[] p=q.pixels(width,height);
+        for (int i=0;i<4;i++) {
+            int a=extension(p,i,(i+1)&3);
+            int b=extension(p,(i+3)&3,(i+2)&3);
+            if (Math.max(a,b)>=14 && Math.min(a,b)>=8) return true;
+        }
+        return false;
+    }
+
     boolean reviewSuggested(Quad boundary, PageMask foreground) {
-        if (boundary == null) return true;
-        if (foreground != null && (foreground.fit(boundary) < .84 || foreground.perimeter(boundary) < .58)) return true;
+        if (boundary == null || continuesPastCrop(boundary)) return true;
+        double ratio = shortSide(boundary);
+        if (foreground != null) {
+            double fit = foreground.fit(boundary), separation = foreground.perimeter(boundary);
+            if (fit < .865 || separation < .60) return true;
+            if (fit >= .955 && separation >= .88 && ratio >= .53 && ratio <= .80) return false;
+            if (ratio > .88 && Quad.area(boundary.coordinates()) < .23) return true;
+        }
         int agreement = 0;
         boolean convincing = false;
         for (int i=0;i<count;i++) {

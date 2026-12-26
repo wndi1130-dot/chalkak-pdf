@@ -66,11 +66,22 @@ final class Ui {
         return d;
     }
 
+    void asButton(View control) {
+        control.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View view,
+                    android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(view, info);
+                info.setClassName(Button.class.getName());
+            }
+        });
+    }
+
     void action(View view, int background, int radius, Runnable onClick) {
         view.setBackground(new RippleDrawable(ColorStateList.valueOf(0x2dffffff),
                 rounded(background, radius), rounded(0xffffffff, radius)));
         view.setFocusable(true);
         view.setClickable(true);
+        asButton(view);
         view.setOnClickListener(v -> onClick.run());
     }
 

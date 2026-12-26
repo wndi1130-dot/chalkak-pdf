@@ -19,11 +19,10 @@ final class Imaging {
     static Bitmap load(File file, int maxSide) throws IOException {
         return ImageDecoder.decodeBitmap(ImageDecoder.createSource(file), (decoder, info, source) -> {
             Size s = info.getSize();
-            double scale = Math.min(1.0, maxSide / (double) Math.max(s.getWidth(), s.getHeight()));
+            int[] target = PageResolution.fit(s.getWidth(), s.getHeight(), maxSide, Runtime.getRuntime().maxMemory(), false);
             decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
             decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB));
-            decoder.setTargetSize(Math.max(1, (int) Math.round(s.getWidth() * scale)),
-                    Math.max(1, (int) Math.round(s.getHeight() * scale)));
+            decoder.setTargetSize(target[0], target[1]);
         });
     }
 
@@ -82,6 +81,9 @@ final class Imaging {
             int length = (int) Math.round(Math.min(maxSide, Math.max(wide, tall)));
             int w = Math.max(1, (int) Math.round(length * Math.min(1, ratio)));
             int h = Math.max(1, (int) Math.round(length / Math.max(1, ratio)));
+            int[] target = PageResolution.fit(w, h, maxSide, Runtime.getRuntime().maxMemory(), false);
+            w = target[0];
+            h = target[1];
             if ((page.turns & 1) != 0) { int t = w; w = h; h = t; }
             float[] box = {0, 0, w, 0, w, h, 0, h}, dst = new float[8];
             for (int i = 0; i < 8; i++) dst[i] = box[(i + page.turns * 2) % 8];
@@ -116,7 +118,9 @@ final class Imaging {
     }
 
     static void append(JpegPdf pdf, File file, Page page) throws IOException {
-        Bitmap bitmap = render(file, page, 2560);
+        Bitmap bitmap;
+        try { bitmap = render(file, page, PageResolution.EXPORT); }
+        catch (OutOfMemoryError memoryPressure) { bitmap = render(file, page, 1920); }
         try {
             ByteArrayOutputStream stream = new ByteArrayOutputStream();
             if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 93, stream)) throw new IOException("JPEG failed");

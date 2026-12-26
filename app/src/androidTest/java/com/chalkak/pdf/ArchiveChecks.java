@@ -38,6 +38,13 @@ final class ArchiveChecks {
             Quad refound = Imaging.search(ctx, store.source(archive.pages.get(0)), vicinity);
             check(PaperFinder.foregroundReady(), "Native foreground session");
             check(refound != null && refound.distance(DeviceChecks.PAPER) < .04, "Search area remap");
+            Page previous = archive.current().tone(Page.Tone.MONO);
+            store.save(archive.replace(previous.wholeOrPrevious()));
+            Page retained = store.read().current();
+            check(retained.priorCrop != null && retained.crop.equals(Quad.FULL), "Lost original toggle");
+            Page restored = retained.wholeOrPrevious();
+            check(restored.crop.equals(previous.crop) && restored.tone == previous.tone, "Custom crop not restored");
+            store.save(archive);
             byte[][] originals = new byte[3][];
             for (int i = 0; i < 3; i++) originals[i] = Files.readAllBytes(store.source(archive.pages.get(i)).toPath());
             // Recreate a crash after the archive index was committed but before clearing the working index.
