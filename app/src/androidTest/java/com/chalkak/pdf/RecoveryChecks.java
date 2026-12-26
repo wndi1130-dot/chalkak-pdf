@@ -1,0 +1,82 @@
+package com.chalkak.pdf;
+
+import android.content.*;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.MediaStore;
+import android.util.AtomicFile;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+
+import static android.provider.MediaStore.MediaColumns.*;
+import static com.chalkak.pdf.DeviceChecks.check;
+
+final class RecoveryChecks {
+    @SuppressWarnings("deprecation")
+    static boolean existsIncludingPending(ContentResolver resolver, Uri uri) throws IOException {
+        String[] columns = {IS_PENDING};
+        Cursor c;
+        if (Build.VERSION.SDK_INT >= 30) {
+            Bundle args = new Bundle();
+            args.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+            c = resolver.query(uri, columns, args, null);
+        } else c = resolver.query(MediaStore.setIncludePending(uri), columns, null, null, null);
+        if (c == null) throw new IOException("Cannot verify pending item");
+        try { return c.moveToFirst(); } finally { c.close(); }
+    }
+
+    static void run(DeviceChecks test) throws Exception {
+        Context context = test.getTargetContext();
+        ContentResolver resolver = context.getContentResolver();
+        File dir = new File(context.getNoBackupFilesDir(), "recovery-tests");
+        Shelf shelf = new Shelf(dir);
+        Library lib = new Library(resolver, shelf);
+        List<String> problems = new ArrayList<>();
+        AtomicFile journal = new AtomicFile(new File(dir, "export"));
+        Uri savedUri = null;
+        try {
+            journal.delete();
+            Draft draft = shelf.capture(Draft.EMPTY, false, DeviceChecks.fixture(1));
+            File index = new File(dir, "draft");
+            File bak = new File(dir, "draft.bak");
+            check(index.renameTo(bak), "create legacy backup-only window");
+            if (shelf.read().size() != 1) problems.add("backup-only draft");
+            if (bak.exists()) check(bak.renameTo(index), "restore fixture");
+            for (boolean legacy : new boolean[]{false, true}) {
+                ContentValues info = new ContentValues();
+                info.put(DISPLAY_NAME, "chalkak-pending-test.pdf");
+                info.put(RELATIVE_PATH, Library.FOLDER);
+                info.put(MIME_TYPE, "application/pdf");
+                info.put(IS_PENDING, 1);
+                Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, info);
+                check(uri != null, "create pending row");
+                try {
+                    Shelf.atomic(journal, out -> { out.writeUTF(uri.toString()); out.writeInt(1); });
+                    if (legacy) check(journal.getBaseFile().renameTo(new File(dir, "export.bak")), "backup journal");
+                    check(lib.recover() == null, "unpublished file exposed");
+                    if (existsIncludingPending(resolver, uri)) problems.add(legacy ? "backup-only journal" : "pending row");
+                    check(shelf.read().size() == 1, "pending rollback lost original");
+                } finally {
+                    if (existsIncludingPending(resolver, uri)) resolver.delete(uri, null, null);
+                    journal.delete();
+                }
+            }
+            Library.Saved saved = lib.save(draft, n -> {});
+            savedUri = saved.uri;
+            Library.Saved recovered = new Library(resolver, shelf).recover();
+            if (recovered == null || !recovered.uri.equals(saved.uri)) problems.add("undelivered export");
+            check(shelf.read().size() == 0, "export draft not cleared");
+            test.note("Recovery problems: " + problems);
+            check(problems.isEmpty(), problems.toString());
+        } finally {
+            if (savedUri != null) resolver.delete(savedUri, null, null);
+            journal.delete();
+            shelf.clear();
+        }
+    }
+}

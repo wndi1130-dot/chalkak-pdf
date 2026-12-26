@@ -1,0 +1,102 @@
+package com.chalkak.pdf;
+
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.ColorSpace;
+import android.graphics.ImageDecoder;
+import android.graphics.Matrix;
+import android.graphics.Paint;
+import android.util.Size;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+
+final class Imaging {
+    private Imaging() {}
+
+    static Bitmap load(File file, int maxSide) throws IOException {
+        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(file), (decoder, info, source) -> {
+            Size s = info.getSize();
+            double scale = Math.min(1.0, maxSide / (double) Math.max(s.getWidth(), s.getHeight()));
+            decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+            decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB));
+            decoder.setTargetSize(Math.max(1, (int) Math.round(s.getWidth() * scale)),
+                    Math.max(1, (int) Math.round(s.getHeight() * scale)));
+        });
+    }
+
+    static int[] pixels(Bitmap image) {
+        int w = image.getWidth(), h = image.getHeight();
+        int[] p = new int[w * h];
+        image.getPixels(p, 0, w, 0, 0, w, h);
+        return p;
+    }
+
+    static Page analyze(File file, String id) throws IOException {
+        Bitmap source = load(file, 560);
+        try {
+            int w = source.getWidth(), h = source.getHeight();
+            int[] rgb = pixels(source);
+            Quad found = Detector.find(w, h, rgb);
+            Quad crop = found == null ? Quad.FULL : found;
+            return new Page(id, found, crop, 0, Page.Tone.PAPER, PaperTone.blurry(rgb, w, h, crop));
+        } finally { source.recycle(); }
+    }
+
+    static Bitmap render(File file, Page page, int maxSide) throws IOException {
+        Bitmap source = load(file, maxSide);
+        try {
+            int sw = source.getWidth(), sh = source.getHeight();
+            double ratio = page.crop.aspect(sw, sh);
+            float[] src = page.crop.pixels(sw, sh);
+            double wide = Math.max(Math.hypot(src[0]-src[2], src[1]-src[3]),
+                    Math.hypot(src[4]-src[6], src[5]-src[7]));
+            double tall = Math.max(Math.hypot(src[2]-src[4], src[3]-src[5]),
+                    Math.hypot(src[6]-src[0], src[7]-src[1]));
+            int length = (int) Math.round(Math.min(maxSide, Math.max(wide, tall)));
+            int w = Math.max(1, (int) Math.round(length * Math.min(1, ratio)));
+            int h = Math.max(1, (int) Math.round(length / Math.max(1, ratio)));
+            if ((page.turns & 1) != 0) { int t = w; w = h; h = t; }
+            float[] box = {0, 0, w, 0, w, h, 0, h}, dst = new float[8];
+            for (int i = 0; i < 8; i++) dst[i] = box[(i + page.turns * 2) % 8];
+            Matrix warp = new Matrix();
+            if (!warp.setPolyToPoly(src, 0, dst, 0, 4)) throw new IOException("Invalid page outline");
+            Bitmap result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(result);
+            canvas.drawColor(Color.WHITE);
+            canvas.drawBitmap(source, warp, new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG));
+            source.recycle();
+            if (page.tone != Page.Tone.COLOR) adjust(result, page.tone);
+            return result;
+        } finally { if (!source.isRecycled()) source.recycle(); }
+    }
+
+    private static void adjust(Bitmap bitmap, Page.Tone tone) {
+        int w = bitmap.getWidth(), h = bitmap.getHeight();
+        PaperTone filter = new PaperTone(w, h);
+        int step = filter.stripHeight();
+        int[] strip = new int[w * Math.min(step, h)];
+        for (int y = 0; y < h; y += step) {
+            int len = Math.min(step, h - y);
+            bitmap.getPixels(strip, 0, w, 0, y, w, len);
+            filter.sampleStrip(strip, w, len, y);
+        }
+        for (int y = 0; y < h; y += step) {
+            int len = Math.min(step, h - y);
+            bitmap.getPixels(strip, 0, w, 0, y, w, len);
+            filter.applyStrip(strip, w, len, y, tone);
+            bitmap.setPixels(strip, 0, w, 0, y, w, len);
+        }
+    }
+
+    static void append(JpegPdf pdf, File file, Page page) throws IOException {
+        Bitmap bitmap = render(file, page, 2560);
+        try {
+            ByteArrayOutputStream stream = new ByteArrayOutputStream();
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 93, stream)) throw new IOException("JPEG failed");
+            pdf.add(stream.toByteArray(), bitmap.getWidth(), bitmap.getHeight());
+        } finally { bitmap.recycle(); }
+    }
+}

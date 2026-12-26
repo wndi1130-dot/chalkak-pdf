@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.chalkak.pdf.test">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36" />
+    <instrumentation android:name="com.chalkak.pdf.DeviceChecks" android:targetPackage="com.chalkak.pdf" />
+    <application android:label="Scanner checks" />
+</manifest>

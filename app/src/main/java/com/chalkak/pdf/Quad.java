@@ -1,0 +1,110 @@
+package com.chalkak.pdf;
+
+import java.util.Arrays;
+
+/** Clockwise image coordinates. The first point maps to the top left of the PDF. */
+final class Quad {
+    static final Quad FULL = new Quad(0, 0, 1, 0, 1, 1, 0, 1);
+    private final float[] points;
+
+    Quad(float... normalized) {
+        if (!valid(normalized)) throw new IllegalArgumentException("Invalid document corners");
+        points = normalized.clone();
+    }
+
+    static boolean valid(float[] p) {
+        if (p == null || p.length != 8) return false;
+        for (float value : p) if (!(value >= 0 && value <= 1)) return false;
+        for (int i = 0; i < 8; i += 2) {
+            int j = (i + 2) % 8, k = (i + 4) % 8;
+            double x = p[j] - p[i], y = p[j + 1] - p[i + 1];
+            double u = p[k] - p[j], v = p[k + 1] - p[j + 1];
+            double cross = x * v - y * u;
+            if (cross < 0.002 || x * x + y * y < 0.0025
+                    || cross < 0.12 * Math.hypot(x, y) * Math.hypot(u, v)) return false;
+        }
+        return area(p) >= 0.015;
+    }
+
+    static double area(float[] p) {
+        double sum = 0;
+        for (int i = 0; i < 8; i += 2)
+            sum += p[i] * p[(i + 3) % 8] - p[i + 1] * p[(i + 2) % 8];
+        return sum * 0.5;
+    }
+
+    float x(int i) { return points[2 * i]; }
+    float y(int i) { return points[2 * i + 1]; }
+    float[] coordinates() { return points.clone(); }
+
+    Quad move(int i, float x, float y) {
+        float[] next = coordinates();
+        next[i * 2] = Math.max(0, Math.min(x, 1));
+        next[i * 2 + 1] = Math.max(0, Math.min(y, 1));
+        return valid(next) ? new Quad(next) : this;
+    }
+
+    Quad rotated(int clockwise) {
+        int turns = clockwise & 3;
+        if (turns == 0 || equals(FULL)) return this;
+        float[] p = new float[8];
+        for (int i = 0; i < 4; i++) {
+            float x = x(i), y = y(i);
+            for (int k = 0; k < turns; k++) {
+                float oldX = x;
+                x = 1 - y;
+                y = oldX;
+            }
+            int j = 2 * ((i + turns) & 3);
+            p[j] = x;
+            p[j + 1] = y;
+        }
+        return new Quad(p);
+    }
+
+    double distance(Quad other) {
+        double max = 0;
+        for (int i = 0; i < 4; i++)
+            max = Math.max(max, Math.hypot(x(i) - other.x(i), y(i) - other.y(i)));
+        return max;
+    }
+
+    Quad blend(Quad newer, float weight) {
+        float[] p = coordinates();
+        for (int i = 0; i < 8; i++) p[i] += (newer.points[i] - p[i]) * weight;
+        return valid(p) ? new Quad(p) : newer;
+    }
+
+    float[] pixels(int width, int height) {
+        float[] xy = coordinates();
+        for (int i = 0; i < 8; i++) xy[i] *= (i % 2 == 0 ? width : height);
+        return xy;
+    }
+
+    // Columns of the unit-square homography, corrected for the camera principal point.
+    double aspect(int width, int height) {
+        float[] p = pixels(width, height);
+        double dx1 = p[2] - p[4], dx2 = p[6] - p[4], dx3 = p[0] - p[2] + p[4] - p[6];
+        double dy1 = p[3] - p[5], dy2 = p[7] - p[5], dy3 = p[1] - p[3] + p[5] - p[7];
+        double den = dx1 * dy2 - dx2 * dy1;
+        double g = (dx3 * dy2 - dx2 * dy3) / den;
+        double h = (dx1 * dy3 - dx3 * dy1) / den;
+        double a = p[2] - p[0] + g * (p[2] - width * 0.5);
+        double d = p[3] - p[1] + g * (p[3] - height * 0.5);
+        double b = p[6] - p[0] + h * (p[6] - width * 0.5);
+        double e = p[7] - p[1] + h * (p[7] - height * 0.5);
+        double f = Math.max(width, height) * 0.9;
+        double f2 = -(a * b + d * e) / (g * h);
+        if (!(f2 > f * f * 0.38 && f2 < f * f * 3)) f2 = f * f;
+        double aspect = Math.sqrt((a * a + d * d + f2 * g * g) / (b * b + e * e + f2 * h * h));
+        double flat = (Math.hypot(p[2] - p[0], p[3] - p[1]) + Math.hypot(dx2, dy2))
+                / (Math.hypot(p[6] - p[0], p[7] - p[1]) + Math.hypot(dx1, dy1));
+        return aspect > flat * 0.7 && aspect < flat * 1.45 ? aspect : flat;
+    }
+
+    @Override public boolean equals(Object obj) {
+        return obj instanceof Quad && Arrays.equals(points, ((Quad) obj).points);
+    }
+
+    @Override public int hashCode() { return Arrays.hashCode(points); }
+}

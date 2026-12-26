@@ -1,0 +1,320 @@
+package com.chalkak.pdf;
+
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.ImageFormat;
+import android.graphics.Matrix;
+import android.graphics.SurfaceTexture;
+import android.hardware.camera2.*;
+import android.hardware.camera2.params.OutputConfiguration;
+import android.hardware.camera2.params.SessionConfiguration;
+import android.hardware.camera2.params.StreamConfigurationMap;
+import android.media.Image;
+import android.media.ImageReader;
+import android.media.MediaActionSound;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Size;
+import android.view.OrientationEventListener;
+import android.view.Display;
+import android.view.Surface;
+import android.view.TextureView;
+
+import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** Camera resources belong to one onResume/onPause interval. All callbacks arrive on the main loop. */
+final class CameraFeed implements TextureView.SurfaceTextureListener, AutoCloseable {
+    interface Events {
+        default void aspect(float ratio) {}
+        void ready(boolean hasFlash);
+        void outline(Quad q);
+        void captured(byte[] jpeg);
+        void failed();
+    }
+
+    private enum State { WAITING, OPENING, PREVIEW, CAPTURING, CLOSED }
+
+    private final Context context;
+    private final TextureView view;
+    private final Events events;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService analysis = Executors.newSingleThreadExecutor();
+    private final MediaActionSound sound = new MediaActionSound();
+    private final OrientationEventListener rotation;
+    private final Runnable timeout = this::timedOut;
+    private final Runnable inspect = this::analyze;
+    private volatile State state = State.WAITING;
+    private CameraDevice device;
+    private CameraCaptureSession session;
+    private Surface preview;
+    private ImageReader reader;
+    private boolean flashAvailable, torch, continuous;
+    private int sensorDegrees, holdingDegrees;
+    private int displayTurn = -1;
+    private float naturalRatio = 0.75f;
+    private Quad last;
+    private int misses;
+
+    CameraFeed(Context context, TextureView view, Events events) {
+        this.context = context;
+        this.view = view;
+        this.events = events;
+        rotation = new OrientationEventListener(context) {
+            @Override public void onOrientationChanged(int angle) {
+                if (angle != ORIENTATION_UNKNOWN) {
+                    int gap = Math.abs(angle - holdingDegrees);
+                    if (Math.min(gap, 360 - gap) > 55) holdingDegrees = (angle + 45) / 90 * 90 % 360;
+                }
+            }
+        };
+    }
+
+    void start() {
+        if (state != State.WAITING) return;
+        view.setSurfaceTextureListener(this);
+        deadline(12000);
+        if (view.isAvailable()) open(view.getSurfaceTexture());
+    }
+
+    private void timedOut() {
+        android.util.Log.w("ChalkakCamera", "No camera response: " + state);
+        fail();
+    }
+
+    private void deadline(int milliseconds) {
+        main.removeCallbacks(timeout);
+        main.postDelayed(timeout, milliseconds);
+    }
+
+    private Size closest(Size[] sizes, int preferredLong, double ratio) {
+        double best = Double.MAX_VALUE;
+        Size selected = null;
+        for (Size s : sizes) {
+            double shape = Math.abs(s.getWidth() / (double) s.getHeight() - ratio);
+            double score = 10000 * shape + Math.abs(s.getWidth() - preferredLong);
+            if (score < best) { best = score; selected = s; }
+        }
+        return selected;
+    }
+
+    @SuppressLint("MissingPermission")
+    private void open(SurfaceTexture texture) {
+        if (state != State.WAITING || texture == null) return;
+        state = State.OPENING;
+        deadline(35000);
+        CameraManager manager = context.getSystemService(CameraManager.class);
+        try {
+            for (String id : manager.getCameraIdList()) {
+                CameraCharacteristics c = manager.getCameraCharacteristics(id);
+                Integer facing = c.get(CameraCharacteristics.LENS_FACING);
+                if (facing == null || facing != CameraCharacteristics.LENS_FACING_BACK) continue;
+                StreamConfigurationMap map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+                if (map == null || map.getOutputSizes(ImageFormat.JPEG) == null
+                        || map.getOutputSizes(SurfaceTexture.class) == null) continue;
+                Size jpeg = closest(map.getOutputSizes(ImageFormat.JPEG), 3264, 4.0 / 3);
+                if (jpeg == null) continue;
+                double ratio = (double) jpeg.getWidth() / jpeg.getHeight();
+                Size stream = closest(map.getOutputSizes(SurfaceTexture.class), 1440, ratio);
+                if (stream == null) continue;
+                Integer degrees = c.get(CameraCharacteristics.SENSOR_ORIENTATION);
+                sensorDegrees = degrees == null ? 90 : degrees;
+                flashAvailable = Boolean.TRUE.equals(c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE));
+                int[] modes = c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+                if (modes != null) for (int mode : modes)
+                    if (mode == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) continuous = true;
+                naturalRatio = (float) stream.getWidth() / stream.getHeight();
+                if (sensorDegrees % 180 != 0) naturalRatio = 1f / naturalRatio;
+                transform(true);
+                texture.setDefaultBufferSize(stream.getWidth(), stream.getHeight());
+                preview = new Surface(texture);
+                reader = ImageReader.newInstance(jpeg.getWidth(), jpeg.getHeight(), ImageFormat.JPEG, 2);
+                reader.setOnImageAvailableListener(this::onPhoto, main);
+                rotation.enable();
+                sound.load(MediaActionSound.SHUTTER_CLICK);
+                // Binder can block during a cold camera service start. Never hold the UI loop.
+                analysis.execute(() -> {
+                    if (state != State.OPENING) return;
+                    try { manager.openCamera(id, context.getMainExecutor(), deviceCallback); }
+                    catch (CameraAccessException | RuntimeException e) { main.post(this::fail); }
+                });
+                return;
+            }
+            fail();
+        } catch (CameraAccessException | RuntimeException e) { fail(); }
+    }
+
+    private final CameraDevice.StateCallback deviceCallback = new CameraDevice.StateCallback() {
+        @Override public void onOpened(CameraDevice camera) {
+            if (state != State.OPENING) { camera.close(); return; }
+            device = camera;
+            deadline(30000);
+            try {
+                camera.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
+                        Arrays.asList(new OutputConfiguration(preview), new OutputConfiguration(reader.getSurface())),
+                        context.getMainExecutor(), sessionCallback));
+            } catch (CameraAccessException | RuntimeException e) { fail(); }
+        }
+        @Override public void onDisconnected(CameraDevice camera) { camera.close(); fail(); }
+        @Override public void onError(CameraDevice camera, int error) { camera.close(); fail(); }
+    };
+
+    private final CameraCaptureSession.StateCallback sessionCallback = new CameraCaptureSession.StateCallback() {
+        @Override public void onConfigured(CameraCaptureSession captureSession) {
+            if (state != State.OPENING) { captureSession.close(); return; }
+            session = captureSession;
+            try {
+                state = State.PREVIEW;
+                deadline(24000);
+                repeat();
+            } catch (CameraAccessException | RuntimeException e) { fail(); }
+        }
+        @Override public void onConfigureFailed(CameraCaptureSession ignored) { fail(); }
+    };
+
+    private CaptureRequest.Builder request(int template, Surface target) throws CameraAccessException {
+        CaptureRequest.Builder b = device.createCaptureRequest(template);
+        b.addTarget(target);
+        b.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
+        if (continuous) b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+        if (flashAvailable) b.set(CaptureRequest.FLASH_MODE,
+                torch ? CaptureRequest.FLASH_MODE_TORCH : CaptureRequest.FLASH_MODE_OFF);
+        return b;
+    }
+
+    private boolean firstFrame;
+
+    private void repeat() throws CameraAccessException {
+        session.setRepeatingRequest(request(CameraDevice.TEMPLATE_PREVIEW, preview).build(),
+                new CameraCaptureSession.CaptureCallback() {
+                    @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest r, TotalCaptureResult result) {
+                        if (state != State.PREVIEW || firstFrame) return;
+                        firstFrame = true;
+                        main.removeCallbacks(timeout);
+                        events.ready(flashAvailable);
+                        main.postDelayed(inspect, 250);
+                    }
+                }, main);
+    }
+
+    boolean toggleTorch() {
+        if (state == State.PREVIEW && flashAvailable) {
+            torch = !torch;
+            try { repeat(); } catch (CameraAccessException | RuntimeException e) { fail(); }
+        }
+        return torch;
+    }
+
+    private void transform(boolean resize) {
+        Display display = view.getDisplay();
+        if (display == null || state == State.CLOSED) return;
+        int turn = display.getRotation();
+        if (turn == displayTurn && !resize) return;
+        displayTurn = turn;
+        events.aspect((turn & 1) == 0 ? naturalRatio : 1f / naturalRatio);
+        float w = view.getWidth(), h = view.getHeight();
+        if (w <= 0 || h <= 0) return;
+        Matrix transform = new Matrix();
+        if (turn != Surface.ROTATION_0) {
+            float[] box = {0, 0, w, 0, w, h, 0, h};
+            float[] target = new float[8];
+            for (int i = 0; i < 8; i++) target[i] = box[(i + 8 - 2 * turn) % 8];
+            transform.setPolyToPoly(box, 0, target, 0, 4);
+        }
+        view.setTransform(transform);
+    }
+
+    private void analyze() {
+        if (state != State.PREVIEW || !view.isAvailable()) return;
+        Bitmap sample;
+        transform(false);
+        float ratio = (displayTurn & 1) == 0 ? naturalRatio : 1f / naturalRatio;
+        int width = Math.max(24, Math.round(256 * Math.min(1, ratio)));
+        int height = Math.max(24, Math.round(256 / Math.max(1, ratio)));
+        try { sample = view.getBitmap(width, height); }
+        catch (RuntimeException e) { sample = null; }
+        if (sample == null) { main.postDelayed(inspect, 450); return; }
+        final Bitmap frame = sample;
+        analysis.execute(() -> {
+            Quad q;
+            try { q = Detector.find(frame.getWidth(), frame.getHeight(), Imaging.pixels(frame)); }
+            catch (RuntimeException e) { q = null; }
+            finally { frame.recycle(); }
+            final Quad next = q;
+            main.post(() -> {
+                if (state != State.PREVIEW) return;
+                if (next == null) {
+                    if (++misses >= 2) last = null;
+                } else {
+                    misses = 0;
+                    last = last != null && last.distance(next) < 0.12 ? last.blend(next, 0.55f) : next;
+                }
+                events.outline(last);
+                main.postDelayed(inspect, 240);
+            });
+        });
+    }
+
+    boolean shoot() {
+        if (state != State.PREVIEW || !firstFrame) return false;
+        state = State.CAPTURING;
+        main.removeCallbacks(inspect);
+        deadline(20000);
+        try {
+            CaptureRequest.Builder b = request(CameraDevice.TEMPLATE_STILL_CAPTURE, reader.getSurface());
+            b.set(CaptureRequest.JPEG_ORIENTATION, (sensorDegrees + holdingDegrees) % 360);
+            b.set(CaptureRequest.JPEG_QUALITY, (byte) 96);
+            session.capture(b.build(), new CameraCaptureSession.CaptureCallback() {
+                @Override public void onCaptureStarted(CameraCaptureSession s, CaptureRequest r, long timestamp, long frame) {
+                    if (state == State.CAPTURING) sound.play(MediaActionSound.SHUTTER_CLICK);
+                }
+                @Override public void onCaptureFailed(CameraCaptureSession s, CaptureRequest r, CaptureFailure failure) {
+                    if (state == State.CAPTURING) fail();
+                }
+            }, main);
+            return true;
+        } catch (CameraAccessException | RuntimeException e) { fail(); return false; }
+    }
+
+    private void onPhoto(ImageReader source) {
+        if (state != State.CAPTURING) return;
+        byte[] data;
+        try (Image image = source.acquireNextImage()) {
+            if (image == null) return;
+            ByteBuffer buffer = image.getPlanes()[0].getBuffer();
+            data = new byte[buffer.remaining()];
+            buffer.get(data);
+        } catch (RuntimeException e) { fail(); return; }
+        close();
+        events.captured(data);
+    }
+
+    private void fail() {
+        if (state == State.CLOSED) return;
+        close();
+        events.failed();
+    }
+
+    @Override public void close() {
+        if (state == State.CLOSED) return;
+        state = State.CLOSED;
+        main.removeCallbacks(timeout);
+        main.removeCallbacks(inspect);
+        view.setSurfaceTextureListener(null);
+        analysis.shutdownNow();
+        rotation.disable();
+        if (session != null) session.close();
+        if (device != null) device.close();
+        if (reader != null) reader.close();
+        if (preview != null) preview.release();
+        sound.release();
+    }
+
+    @Override public void onSurfaceTextureAvailable(SurfaceTexture t, int w, int h) { open(t); }
+    @Override public void onSurfaceTextureSizeChanged(SurfaceTexture t, int w, int h) { transform(true); }
+    @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture t) { fail(); return true; }
+    @Override public void onSurfaceTextureUpdated(SurfaceTexture t) {}
+}

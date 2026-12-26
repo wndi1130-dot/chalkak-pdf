@@ -1,0 +1,279 @@
+package com.chalkak.pdf;
+
+import java.util.Arrays;
+
+/** Generates page outlines at several exposure levels, then fits each of the four edges separately. */
+final class Detector {
+    interface ExampleSink { void accept(Quad quad, double[] features); }
+
+    private final int w, h;
+    private final byte[] gray;
+    private final byte[] mask;
+    private final int[] queue, left, right, hull;
+    private final int[] histogram = new int[256];
+    private Quad best;
+    private double bestRank;
+    private final ExampleSink examples;
+
+    private Detector(int width, int height, int[] rgb, ExampleSink examples) {
+        if (width < 24 || height < 24 || width > 1024 || height > 1024
+                || rgb.length != width * height) throw new IllegalArgumentException("Detector image dimensions");
+        w = width;
+        h = height;
+        this.examples = examples;
+        int n = w * h;
+        gray = new byte[n];
+        mask = new byte[n];
+        queue = new int[n];
+        left = new int[h];
+        right = new int[h];
+        hull = new int[h * 4 + 4];
+        for (int i = 0; i < n; i++) {
+            int pixel = rgb[i];
+            int luma = (77 * ((pixel >> 16) & 255) + 150 * ((pixel >> 8) & 255)
+                    + 29 * (pixel & 255)) >> 8;
+            queue[i] = luma;
+        }
+        for (int y = 1; y < h - 1; y++) {
+            for (int i = y * w + 1; i < (y + 1) * w - 1; i++) {
+                int v = (4 * queue[i] + 2 * (queue[i - 1] + queue[i + 1] + queue[i - w] + queue[i + w])
+                        + queue[i - w - 1] + queue[i - w + 1] + queue[i + w - 1] + queue[i + w + 1]) >> 4;
+                gray[i] = (byte) v;
+                histogram[v]++;
+            }
+        }
+    }
+
+    static Quad find(int w, int h, int[] colors) { return find(w, h, colors, null); }
+
+    static Quad find(int w, int h, int[] colors, ExampleSink sink) {
+        return new Detector(w, h, colors, sink).detect();
+    }
+
+    private int percentile(double fraction) {
+        int need = (int) ((w - 2) * (h - 2) * fraction);
+        for (int i = 0; i < 256; i++) if ((need -= histogram[i]) <= 0) return i;
+        return 255;
+    }
+
+    private Quad detect() {
+        int lo = percentile(0.04), hi = percentile(0.90);
+        if (hi - lo < 9) return null;
+        int count = (w - 2) * (h - 2);
+        double total = 0, sum = 0, maxVariance = 0;
+        int n = 0, otsu = 0;
+        for (int i = 0; i < 256; i++) total += (double) histogram[i] * i;
+        for (int i = 0; i < 255; i++) {
+            sum += (double) histogram[i] * i;
+            n += histogram[i];
+            if (n == 0 || n >= count) continue;
+            double diff = sum / n - (total - sum) / (count - n);
+            double variance = diff * diff * n * (count - n);
+            if (variance > maxVariance) { maxVariance = variance; otsu = i; }
+        }
+        int delta = hi - lo;
+        int[] thresholds = { otsu, lo + delta * 2 / 3, hi - Math.max(6, delta / 8),
+                lo + delta / 3, (percentile(0.40) + hi) / 2 };
+        for (int t = 0; t < thresholds.length; t++) {
+            int cutoff = thresholds[t];
+            boolean skip = false;
+            for (int k = 0; k < t; k++) if (Math.abs(thresholds[k] - cutoff) < 4) skip = true;
+            if (skip || cutoff >= hi) continue;
+            for (int i = 0; i < gray.length; i++) mask[i] = (byte) ((gray[i] & 255) > cutoff ? 1 : 0);
+            components();
+        }
+        // Closed gradients keep the same piece of paper connected across a gradual shadow.
+        Arrays.fill(mask, (byte) 0);
+        int limit = Math.max(12, Math.min(30, delta / 5));
+        for (int y = 3; y < h - 3; y++) {
+            for (int i = y * w + 3; i < (y + 1) * w - 3; i++) {
+                int gx = (gray[i - 2] & 255) - (gray[i + 2] & 255);
+                int gy = (gray[i - 2 * w] & 255) - (gray[i + 2 * w] & 255);
+                if (Math.abs(gx) + Math.abs(gy) >= limit) {
+                    mask[i] = mask[i - 1] = mask[i + 1] = mask[i - w] = mask[i + w] = 1;
+                }
+            }
+        }
+        components();
+        return best;
+    }
+
+    private void components() {
+        for (int seed = w + 1; seed < mask.length - w; seed++) {
+            if (mask[seed] == 0) continue;
+            int end = 1;
+            queue[0] = seed;
+            mask[seed] = 0;
+            for (int j = 0; j < end; j++) {
+                int index = queue[j];
+                if (mask[index - 1] != 0) { queue[end++] = index - 1; mask[index - 1] = 0; }
+                if (mask[index + 1] != 0) { queue[end++] = index + 1; mask[index + 1] = 0; }
+                if (mask[index - w] != 0) { queue[end++] = index - w; mask[index - w] = 0; }
+                if (mask[index + w] != 0) { queue[end++] = index + w; mask[index + w] = 0; }
+            }
+            if (end < Math.max(32, mask.length / 220)) continue;
+            int first = seed / w, last = first;
+            Arrays.fill(left, w);
+            Arrays.fill(right, -1);
+            for (int i = 0; i < end; i++) {
+                int y = queue[i] / w, x = queue[i] % w;
+                left[y] = Math.min(left[y], x);
+                right[y] = Math.max(right[y], x);
+                last = Math.max(last, y);
+            }
+            if (last - first < h * 0.17) continue;
+            int count = 0;
+            for (int y = first; y <= last; y++) count = append(count, 0, y * w + right[y]);
+            int split = count - 1;
+            for (int y = last; y >= first; y--) count = append(count, split, y * w + left[y]);
+            if (count > 1 && hull[count - 1] == hull[0]) count--;
+            if (count < 4) continue;
+            while (count > 4) {
+                int v = -1, least = Integer.MAX_VALUE;
+                for (int i = 0; i < count; i++) {
+                    int cost = Math.abs(cross(hull[(i + count - 1) % count], hull[i], hull[(i + 1) % count]));
+                    if (cost < least) { v = i; least = cost; }
+                }
+                System.arraycopy(hull, v + 1, hull, v, count - v - 1);
+                count--;
+            }
+            int start = 0;
+            for (int i = 1; i < 4; i++)
+                if (hull[i] % w + hull[i] / w < hull[start] % w + hull[start] / w) start = i;
+            float[] points = new float[8];
+            for (int i = 0; i < 4; i++) {
+                int z = hull[(start + i) % 4];
+                points[2 * i] = (z % w + 0.5f) / w;
+                points[2 * i + 1] = (z / w + 0.5f) / h;
+            }
+            if (!Quad.valid(points) || Quad.area(points) < 0.085) continue;
+            consider(new Quad(points));
+        }
+    }
+
+    private int append(int count, int base, int point) {
+        if (count > 0 && hull[count - 1] == point) return count;
+        while (count >= base + 2 && cross(hull[count - 2], hull[count - 1], point) <= 0) count--;
+        hull[count++] = point;
+        return count;
+    }
+
+    private int cross(int a, int b, int c) {
+        return (b % w - a % w) * (c / w - a / w) - (c % w - a % w) * (b / w - a / w);
+    }
+
+    private int sample(double x, double y) {
+        int col = Math.max(1, Math.min(w - 2, (int) x));
+        int row = Math.max(1, Math.min(h - 2, (int) y));
+        return gray[row * w + col] & 255;
+    }
+
+    // Offset a line along its normal. Choose the most consistent nearby intensity step.
+    private double[] fit(float[] p, int side) {
+        int i = side * 2, j = (i + 2) % 8;
+        double dx = p[j] - p[i], dy = p[j + 1] - p[i + 1], length = Math.hypot(dx, dy);
+        double nx = -dy / length, ny = dx / length;
+        int radius = Math.max(5, (int) (Math.min(w, h) * 0.025));
+        final int size = 36;
+        double[] offset = new double[size], weight = new double[size];
+        for (int k = 0; k < size; k++) {
+            double t = 0.06 + 0.88 * (k + 0.5) / size;
+            double x = p[i] + dx * t, y = p[i + 1] + dy * t;
+            for (int d = -radius; d <= radius; d++) {
+                double ax = x + nx * d, ay = y + ny * d;
+                if (ax < 2 || ax > w - 2 || ay < 2 || ay > h - 2) continue;
+                int diff = sample(ax + nx * 1.55, ay + ny * 1.55) - sample(ax - nx * 1.55, ay - ny * 1.55);
+                double strength = Math.abs(diff) / (1 + 0.06 * Math.abs(d));
+                if (strength > Math.max(7, weight[k])) {
+                    weight[k] = strength;
+                    offset[k] = d;
+                }
+            }
+        }
+        double intercept = 0, slope = 0;
+        for (int round = 0; round < 3; round++) {
+            double sum = 0, st = 0, stt = 0, so = 0, sto = 0;
+            for (int k = 0; k < size; k++) {
+                double t = 0.88 * ((k + 0.5) / size - 0.5);
+                double residual = offset[k] - intercept - slope * t;
+                double wt = Math.min(weight[k], 50) / (1 + residual * residual / (round == 0 ? 40 : 3));
+                sum += wt;
+                st += wt * t;
+                stt += wt * t * t;
+                so += wt * offset[k];
+                sto += wt * t * offset[k];
+            }
+            double det = sum * stt - st * st;
+            if (det < 1 || sum < 30) break;
+            double b = (sum * sto - st * so) / det;
+            double a = (so - st * b) / sum;
+            if (Math.abs(a) + Math.abs(b) / 2 > radius * 1.5) break;
+            intercept = a;
+            slope = b;
+        }
+        double ux = p[i] + nx * (intercept - slope * 0.5);
+        double uy = p[i + 1] + ny * (intercept - slope * 0.5);
+        return new double[]{ux, uy, dx + nx * slope, dy + ny * slope};
+    }
+
+    private Quad refine(Quad candidate) {
+        double[][] lines = new double[4][];
+        float[] p = candidate.pixels(w, h);
+        for (int i = 0; i < 4; i++) lines[i] = fit(p, i);
+        for (int i = 0; i < 4; i++) {
+            double[] a = lines[(i + 3) % 4], b = lines[i];
+            double den = b[2] * a[3] - b[3] * a[2];
+            if (Math.abs(den) < 0.01) return candidate;
+            double t = ((a[0] - b[0]) * a[3] - (a[1] - b[1]) * a[2]) / den;
+            p[i * 2] = (float) Math.max(0, Math.min(1, (b[0] + t * b[2]) / w));
+            p[i * 2 + 1] = (float) Math.max(0, Math.min(1, (b[1] + t * b[3]) / h));
+        }
+        if (!Quad.valid(p)) return candidate;
+        Quad result = new Quad(p);
+        return result.distance(candidate) < 0.065 ? result : candidate;
+    }
+
+    private void consider(Quad input) {
+        Quad q = refine(input);
+        float[] p = q.pixels(w, h);
+        double area = Quad.area(q.coordinates());
+        double weakest = 1, average = 0, brightness = 0, consistency = 0, squared = 0;
+        double reach = Math.max(2.8, Math.min(w, h) * 0.012);
+        double minAngle = 1;
+        int frameEdges = 0;
+        for (int i = 0; i < 8; i += 2) {
+            int j = (i + 2) % 8, k = (i + 4) % 8;
+            double dx = p[j] - p[i], dy = p[j + 1] - p[i + 1];
+            double ex = p[k] - p[j], ey = p[k + 1] - p[j + 1];
+            double length = Math.hypot(dx, dy);
+            minAngle = Math.min(minAngle, (dx * ey - dy * ex) / (length * Math.hypot(ex, ey)));
+            double nx = -dy / length * reach, ny = dx / length * reach;
+            int pos = 0, neg = 0, clipped = 0;
+            for (int s = 0; s < 32; s++) {
+                double t = 0.04 + 0.92 * (s + 0.5) / 32;
+                double x = p[i] + dx * t, y = p[i + 1] + dy * t;
+                int inside = sample(x + nx, y + ny);
+                brightness += inside / (255.0 * 128);
+                if (x - nx < 1 || x - nx >= w - 1 || y - ny < 1 || y - ny >= h - 1) {
+                    clipped++;
+                    continue;
+                }
+                int diff = inside - sample(x - nx, y - ny);
+                if (diff > 9) pos++;
+                if (diff < -9) neg++;
+                squared += Math.min(1, Math.abs(diff) / 65.0) / 128;
+            }
+            double score = Math.max(pos, neg) / 32.0;
+            if (clipped >= 22) frameEdges++;
+            weakest = Math.min(weakest, score);
+            consistency += (pos - neg) / 128.0;
+            average += score / 4;
+        }
+        double[] features = {average, weakest, brightness, consistency, squared, minAngle, area, frameEdges / 4.0};
+        if (examples != null) examples.accept(q, features);
+        if (frameEdges > 0 || weakest < 0.28 || minAngle < 0.50 || average < 0.54 || area < 0.085) return;
+        double confidence = OutlineModel.probability(features);
+        double rank = confidence * (0.35 + area * 0.65) * (0.5 + average * 0.5);
+        if (confidence >= 0.65 && rank > bestRank) { bestRank = rank; best = q; }
+    }
+}
