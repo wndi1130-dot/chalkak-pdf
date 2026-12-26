@@ -464,8 +464,7 @@ public final class ScanActivity extends Activity {
             }
             Page page = draft.current();
             if (continuous && !replace && before.size() == 0 && ScanQuality.canKeep(page)
-                    && currentHint != ScanQuality.Advice.DARK && currentHint != ScanQuality.Advice.SHADOW
-                    && currentHint != ScanQuality.Advice.MARGIN && currentHint != ScanQuality.Advice.LEVEL) {
+                    && currentHint == ScanQuality.Advice.READY) {
                 storeDraft();
             } else {
                 review();
@@ -504,6 +503,10 @@ public final class ScanActivity extends Activity {
                 TextView t = ui.link("테두리를 못 찾았어요 · 직접 맞추기", null, this::crop);
                 t.setTextColor(WARN);
                 root.addView(t, MATCH, WRAP);
+            } else if (selected.review) {
+                TextView warning = ui.link("가장자리를 확인해 주세요 · 테두리 조정", null, this::crop);
+                warning.setTextColor(WARN);
+                root.addView(warning, MATCH, WRAP);
             } else if (selected.blurry) {
                 root.addView(ui.text("글자가 흐릴 수 있어요. 확대해 확인하세요", 13, WARN, false));
             }
@@ -903,19 +906,15 @@ public final class ScanActivity extends Activity {
         document.outline(p.crop.rotated(p.turns));
         render(p, document, true);
         TextView note = ui.text("모서리나 변의 가운데를 끌어 맞추세요", 14, MUTED, false);
+        document.onAdjustment = () -> note.setText("다시 찾기를 누르면 이 주변만 확인해요");
         ui.pad(note, 0, 12);
         root.addView(note, MATCH, WRAP);
         ui.pair(root, ui.button("다시 찾기", Icon.SCAN, false, () -> {
                     if (busy || !document.loaded()) return;
                     Shelf owner = editing >= 0 ? archiveStore : shelf;
                     note.setText("다른 밝기와 색상으로 테두리를 찾는 중");
-                    work(() -> {
-                        Bitmap source = Imaging.load(owner.source(p), 560);
-                        try {
-                            return PaperFinder.find(getApplicationContext(), source.getWidth(), source.getHeight(),
-                                    Imaging.pixels(source), true);
-                        } finally { source.recycle(); }
-                    }, q -> {
+                    Quad focus = document.adjusted() ? document.outline().rotated(4 - p.turns) : null;
+                    work(() -> Imaging.search(getApplicationContext(), owner.source(p), focus), q -> {
                         if (q != null) document.outline(q.rotated(p.turns));
                         note.setText(q == null ? "현재 테두리를 유지했어요. 모서리를 직접 맞춰 주세요"
                                 : "새 테두리를 확인하고 적용해 주세요");

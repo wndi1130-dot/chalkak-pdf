@@ -64,9 +64,7 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
     private boolean focusRegion, exposureRegion, singleFocus;
     private MeteringRectangle[] metering;
     private final Runnable resumeAutomatic = this::resetMetering;
-    private Quad last;
-    private int misses, streak;
-    private long lastStrongAt;
+    private final OutlineTracker tracker = new OutlineTracker();
 
     CameraFeed(Context context, TextureView view, Events events) {
         this.context = context;
@@ -275,6 +273,7 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
         if (display == null || state == State.CLOSED) return;
         int turn = display.getRotation();
         if (turn == displayTurn && !resize) return;
+        if (turn != displayTurn || resize) tracker.reset();
         displayTurn = turn;
         events.aspect((turn & 1) == 0 ? naturalRatio : 1f / naturalRatio);
         float w = view.getWidth(), h = view.getHeight();
@@ -300,12 +299,15 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
         catch (RuntimeException e) { sample = null; }
         if (sample == null) { main.postDelayed(inspect, 450); return; }
         final Bitmap frame = sample;
+        final boolean afterMiss = tracker.tryMask();
+        final int frameTurn = displayTurn;
+        final long sampledAt = android.os.SystemClock.elapsedRealtime();
         analysis.execute(() -> {
             Quad q;
             ScanQuality.Advice observation = ScanQuality.Advice.SEARCH;
             try {
                 int[] colors = Imaging.pixels(frame);
-                q = PaperFinder.find(context.getApplicationContext(), frame.getWidth(), frame.getHeight(), colors);
+                q = PaperFinder.preview(context.getApplicationContext(), frame.getWidth(), frame.getHeight(), colors, afterMiss);
                 observation = ScanQuality.advice(q, colors, frame.getWidth(), frame.getHeight());
             }
             catch (RuntimeException e) { q = null; }
@@ -314,27 +316,20 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
             final ScanQuality.Advice advice = observation;
             main.post(() -> {
                 if (state != State.PREVIEW) return;
-                if (next == null) {
-                    streak = 0;
-                    if (++misses >= 3) last = null;
-                } else {
-                    misses = 0;
-                    streak = last != null && last.distance(next) < 0.035 ? streak + 1 : 1;
-                    lastStrongAt = android.os.SystemClock.elapsedRealtime();
-                    last = last != null && last.distance(next) < 0.12 ? last.blend(next, 0.55f) : next;
+                if (frameTurn == displayTurn) {
+                    Quad shown = tracker.update(next, sampledAt);
+                    events.outline(shown);
+                    if (shown == null || next != null) events.guidance(advice);
                 }
-                events.outline(last);
-                if (last == null || next != null) events.guidance(advice);
                 main.postDelayed(inspect, 200);
             });
         });
     }
 
     Quad confirmedPreview() {
-        if (streak < 2 || last == null || holdingDegrees != 0 || displayTurn != Surface.ROTATION_0
-                || Math.abs(naturalRatio - 0.75f) > 0.02f
-                || android.os.SystemClock.elapsedRealtime() - lastStrongAt > 1400) return null;
-        return last;
+        if (holdingDegrees != 0 || displayTurn != Surface.ROTATION_0
+                || Math.abs(naturalRatio - 0.75f) > 0.02f) return null;
+        return tracker.confirmed(android.os.SystemClock.elapsedRealtime());
     }
 
     boolean shoot() {

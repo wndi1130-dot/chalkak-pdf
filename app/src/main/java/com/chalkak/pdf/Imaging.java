@@ -39,11 +39,34 @@ final class Imaging {
         try {
             int w = source.getWidth(), h = source.getHeight();
             int[] rgb = pixels(source);
-            Quad found = PaperFinder.find(context, w, h, rgb);
-            found = Detector.verifyPreview(w, h, rgb, found, hint);
+            PaperFinder.Finding result = PaperFinder.scan(context, w, h, rgb);
+            Quad found = Detector.verifyPreview(w, h, rgb, result.outline, hint);
             Quad crop = found == null ? Quad.FULL : found;
-            return new Page(id, found, crop, 0, Page.Tone.PAPER, PaperTone.blurry(rgb, w, h, crop));
+            return new Page(id, found, crop, 0, found == null ? Page.Tone.COLOR : Page.Tone.PAPER,
+                    PaperTone.blurry(rgb, w, h, crop), result.review || found != result.outline);
         } finally { source.recycle(); }
+    }
+
+    static Quad search(android.content.Context context, File file, Quad focus) throws IOException {
+        Bitmap photo = load(file, focus == null ? 560 : 1600);
+        Bitmap sample = null;
+        try {
+            int w = photo.getWidth(), h = photo.getHeight();
+            if (focus == null) return PaperFinder.find(context, w, h, pixels(photo), true);
+            int[] b = focus.searchArea(w, h);
+            int width = b[2]-b[0], height = b[3]-b[1];
+            double scale = Math.min(1.0, 560.0/Math.max(width, height));
+            sample = Bitmap.createBitmap(Math.max(1, (int)Math.round(scale*width)),
+                    Math.max(1, (int)Math.round(scale*height)), Bitmap.Config.ARGB_8888);
+            android.graphics.Rect src = new android.graphics.Rect(b[0],b[1],b[2],b[3]);
+            android.graphics.Rect dst = new android.graphics.Rect(0,0,sample.getWidth(),sample.getHeight());
+            new Canvas(sample).drawBitmap(photo,src,dst,new Paint(Paint.FILTER_BITMAP_FLAG));
+            Quad inside = PaperFinder.find(context, sample.getWidth(), sample.getHeight(), pixels(sample), true);
+            return inside == null ? null : inside.inPhoto(b,w,h);
+        } finally {
+            photo.recycle();
+            if (sample != null) sample.recycle();
+        }
     }
 
     static Bitmap render(File file, Page page, int maxSide) throws IOException {

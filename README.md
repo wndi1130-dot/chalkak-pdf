@@ -79,8 +79,40 @@ adb shell am instrument -w -e mode cleanup com.chalkak.pdf.test/com.chalkak.pdf.
 
 보관함 검사는 세 장을 보관한 뒤 세 번째와 첫 번째 사진만 순서대로 묶고, 출력 전후의 원본 바이트를 대조합니다. 공개 CI는 생성한 시험 이미지만 사용하는 일회용 가상 기기에서 검사를 실행합니다.
 
+## 어떤 경우에 직접 확인할까요?
+
+흰 종이와 흰 바닥의 경계가 사라졌거나 유광 표지가 반사될 때는 어두운 무광 바탕에서 다시 비춰 보세요. 종이 두 장이 겹치면 한 장씩 떨어뜨리는 편이 좋습니다. 손에 가린 글자나 과노출로 사라진 글자를 임의로 채우지 않습니다.
+
+보정 결과가 잘못되면 **테두리**에서 네 귀퉁이나 변 중앙을 움직입니다. 조절할 때 격자와 돋보기가 보입니다. 원하는 문서를 대략 둘러싼 뒤 **다시 찾기**를 누르면 그 주변을 다시 분석합니다. **전체**를 누르면 원본 범위로 돌아갑니다. 불확실한 장은 연속 보관 중에도 검토 화면을 거칩니다.
+
+## 공개 실사 평가
+
+문서 윤곽의 위치와 잘린 정도를 따로 측정합니다. 사진의 긴 변을 최대 384픽셀로 줄이고, 이미지 좌표에서 예측 영역과 정답의 교집합을 합집합으로 나눈 값이 0.90 이상이면서 정답 영역의 93% 이상을 보존하면 통과로 셉니다. 자동 경계가 없어 원본을 유지한 경우는 통과에 넣지 않습니다. 영상 프레임은 같은 문서가 반복되므로 아래 결과를 모든 촬영 환경에 대한 성공률로 볼 수 없습니다.
+
+| 개선 과정에 쓰지 않은 입력 | 통과 | 전체 사진 유지 | 정답의 15% 초과 누락 |
+| --- | ---: | ---: | ---: |
+| FairScan 실사 사진 90장 | 77 | 2 | 4 |
+| SmartDoc 영상 프레임 120개 | 119 | 0 | 0 |
+| 합계 210개 | 196 | 2 | 4 |
+
+FairScan은 검증 폴더의 JPEG 경로를 정렬한 뒤 0부터 세어 홀수 번째인 90개를 사용했습니다. SmartDoc은 문서 종류별로 004·005번 문서를 배경 5종에서 촬영한 영상 60개에서 각각 28%·68% 지점의 두 프레임을 골랐습니다. 원본 대회가 사용하는 문서 평면 투영 점수와 직접 비교할 수 없습니다. 개인 파일이나 데이터세트는 이 저장소에 포함하지 않습니다.
+
+아래 원본 자료와 사용 조건을 확인한 뒤, 두 압축 파일을 그대로 둔 상태에서 실행합니다.
+
+```sh
+java tools/Build.java benchmark fairscan-dataset-v2.1.zip frames.tar.gz
+```
+
+- [FairScan dataset v2.1](https://github.com/pynicolas/fairscan-dataset/releases/tag/v2.1) · pynicolas · [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)
+- [SmartDoc 2015 Challenge 1 v2.0.0](https://github.com/jchazalon/smartdoc15-ch1-dataset/releases/tag/v2.0.0) · J.-C. Burie 외, *ICDAR2015 Competition on Smartphone Document Capture and OCR (SmartDoc)*, ICDAR 2015 · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+
+## 설계 참고 자료
+
+[FairScan의 검출 실험](https://fairscan.org/blog/automatic-document-detection/)과 [모서리 안정화 구현](https://github.com/pynicolas/FairScan/blob/main/app/src/main/java/org/fairscan/app/ui/screens/camera/QuadStabilizer.kt)을 참고해 정지 사진의 후보 비교와 실시간 추적을 구분했습니다. [OSS Document Scanner의 편집 도구](https://github.com/ossappscollective/OSS-DocumentScanner/blob/main/docs-site/docs/edit-and-enhance.md)를 참고해 변 중앙 이동과 격자 조절을 넣었습니다. [DocRes](https://github.com/ZZZHANG-jx/DocRes)는 조명·그림자·기하 보정의 평가 항목을 나누는 데 참고했습니다.
+
 ## 외부 구성 요소
 
 - [DocAligner LCNet100 가중치](https://huggingface.co/kittypdf/DocAligner-ONNX)는 DocsaidLab의 Apache License 2.0 모델입니다. 빌드에서 4,767,987바이트의 원본 가중치를 지문으로 확인합니다.
-- [ONNX Runtime 1.23.2](https://github.com/microsoft/onnxruntime/tree/v1.23.2)는 MIT 라이선스입니다. 두 구성 요소의 라이선스와 고지는 APK의 assets/licenses에 함께 들어 있습니다.
+- 복잡한 배경과 어두운 표지는 [U²-Net 소형 모델](https://github.com/NathanUA/U-2-Net)로 물체 전체의 영역을 함께 확인합니다. [rembg 배포본](https://github.com/danielgatis/rembg/releases/tag/v0.0.0)의 ONNX 파일을 사용하며 Apache 2.0과 MIT 고지를 APK에 포함했습니다.
+- [ONNX Runtime 1.23.2](https://github.com/microsoft/onnxruntime/tree/v1.23.2)는 MIT 라이선스입니다. 구성 요소의 라이선스와 고지는 APK의 assets/licenses에 함께 들어 있습니다.
 - 이 저장소 자체 코드에는 별도의 오픈소스 이용 허락이 부여되어 있지 않습니다.

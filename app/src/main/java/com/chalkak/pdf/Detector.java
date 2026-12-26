@@ -14,13 +14,14 @@ final class Detector {
     private Quad best;
     private double bestRank;
     private final ExampleSink examples;
+    private java.util.List<Quad> maskShapes;
 
     static boolean supported(int width, int height, int[] pixels) {
         return width >= 24 && height >= 24 && width <= 1024 && height <= 1024
                 && pixels != null && pixels.length == width * height;
     }
 
-    private Detector(int width, int height, int[] rgb, ExampleSink examples) {
+    Detector(int width, int height, int[] rgb, ExampleSink examples) {
         if (!supported(width, height, rgb)) throw new IllegalArgumentException("Detector image dimensions");
         w = width;
         h = height;
@@ -88,7 +89,7 @@ final class Detector {
         return supported >= 0.58 ? adjusted : still;
     }
 
-    private static boolean plausible(Quad q, int w, int h) {
+    static boolean plausible(Quad q, int w, int h) {
         float[] p = q.pixels(w, h);
         double[] lengths = new double[4];
         for (int i = 0; i < 4; i++) {
@@ -169,7 +170,7 @@ final class Detector {
         return 255;
     }
 
-    private Quad detect() {
+    Quad detect() {
         int lo = percentile(0.04), hi = percentile(0.90);
         if (hi - lo < 9) return null;
         int count = (w - 2) * (h - 2);
@@ -209,6 +210,19 @@ final class Detector {
         }
         components();
         return best;
+    }
+
+    static java.util.List<Quad> maskCandidates(byte[] alpha, int size) {
+        if (size < 24 || size > 512 || alpha.length != size*size) throw new IllegalArgumentException("Mask size");
+        int[] rgb = new int[alpha.length];
+        for (int i=0;i<alpha.length;i++) rgb[i]=(alpha[i]&255)*0x10101;
+        Detector d = new Detector(size,size,rgb,null);
+        d.maskShapes = new java.util.ArrayList<>();
+        for (int cutoff : new int[]{122, 62, 192}) {
+            for (int i=0;i<alpha.length;i++) d.mask[i] = (byte) ((d.gray[i]&255) > cutoff ? 1 : 0);
+            d.components();
+        }
+        return d.maskShapes;
     }
 
     private void components() {
@@ -259,8 +273,16 @@ final class Detector {
                 points[2 * i] = (z % w + 0.5f) / w;
                 points[2 * i + 1] = (z / w + 0.5f) / h;
             }
-            if (!Quad.valid(points) || Quad.area(points) < 0.085) continue;
-            consider(new Quad(points));
+            if (!Quad.valid(points)) continue;
+            if (maskShapes != null) {
+                if (Quad.area(points) < .035 || maskShapes.size() >= 16) continue;
+                Quad candidate = refine(new Quad(points));
+                boolean duplicate = false;
+                for (Quad prior : maskShapes) if (candidate.distance(prior)<.003) duplicate=true;
+                if (!duplicate) maskShapes.add(candidate);
+            } else if (Quad.area(points) >= 0.085) {
+                consider(new Quad(points));
+            }
         }
     }
 
@@ -329,7 +351,7 @@ final class Detector {
         return new double[]{ux, uy, dx + nx * slope, dy + ny * slope};
     }
 
-    private Quad refine(Quad candidate) {
+    Quad refine(Quad candidate) {
         double[][] lines = new double[4][];
         float[] p = candidate.pixels(w, h);
         for (int i = 0; i < 4; i++) lines[i] = fit(p, i);

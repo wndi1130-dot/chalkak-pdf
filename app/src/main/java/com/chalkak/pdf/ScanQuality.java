@@ -9,6 +9,7 @@ final class ScanQuality {
         NEAR("종이가 조금 더 크게 보이게 해 주세요"),
         MARGIN("종이 밖 여백도 조금 보이게 해 주세요"),
         SHADOW("그림자가 져요. 빛의 방향을 바꿔 보세요"),
+        GLARE("빛이 반사돼요. 각도를 조금 바꿔 보세요"),
         DARK("어두워요. 조금 더 밝혀 주세요"),
         LEVEL("휴대폰을 종이와 나란히 맞춰 보세요"),
         READY("테두리를 찾았어요. 찍어 주세요");
@@ -23,7 +24,7 @@ final class ScanQuality {
     }
 
     static boolean canKeep(Page page) {
-        return !page.blurry && page.detected != null && !atEdge(page.crop) && Quad.area(page.crop.coordinates()) >= 0.14;
+        return !page.review && !page.blurry && page.detected != null && !atEdge(page.crop) && Quad.area(page.crop.coordinates()) >= 0.14;
     }
 
     static int[] meteringBox(float x, float y, int sensorTurn, int displayTurn,
@@ -62,6 +63,7 @@ final class ScanQuality {
         if (detected == null) return Advice.SEARCH;
         if (atEdge(q)) return Advice.MARGIN;
         if (Quad.area(q.coordinates()) < .20) return Advice.NEAR;
+        if (whites[58] > 252 && whites[32] < 182) return Advice.GLARE;
         if (whites[55] - whites[8] > 90) return Advice.SHADOW;
         for (int i = 0; i < 2; i++) {
             double a = Math.hypot((q.x(i)-q.x(i+1))*w,(q.y(i)-q.y(i+1))*h);

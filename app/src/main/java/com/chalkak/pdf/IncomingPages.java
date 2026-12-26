@@ -143,8 +143,7 @@ final class IncomingPages {
             pixels.recycle();
         }
         stop.throwIfCanceled();
-        Page page = scratch.prepare(encoded.toByteArray());
-        if (pdf) page = new Page(page.id, page.detected, Quad.FULL, 0, Page.Tone.COLOR, false);
+        Page page = pdf ? scratch.fromPdf(encoded.toByteArray()) : scratch.prepare(encoded.toByteArray());
         pages.add(page);
         progress.page(pages.size());
     }

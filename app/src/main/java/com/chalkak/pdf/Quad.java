@@ -97,6 +97,28 @@ final class Quad {
         return valid(p) ? new Quad(p) : newer;
     }
 
+    int[] searchArea(int width, int height) {
+        float left = 1, right = 0, top = 1, bottom = 0;
+        for (int i=0;i<4;i++) {
+            left=Math.min(left,x(i)); right=Math.max(right,x(i));
+            top=Math.min(top,y(i)); bottom=Math.max(bottom,y(i));
+        }
+        float xPad = (right-left)*.10f, yPad = (bottom-top)*.10f;
+        return new int[]{Math.max(0,(int)Math.floor((left-xPad)*width)),
+                Math.max(0,(int)Math.floor((top-yPad)*height)),
+                Math.min(width,(int)Math.ceil((right+xPad)*width)),
+                Math.min(height,(int)Math.ceil((bottom+yPad)*height))};
+    }
+
+    Quad inPhoto(int[] bounds, int width, int height) {
+        float[] p = coordinates();
+        for (int i=0;i<8;i+=2) {
+            p[i]=(bounds[0]+p[i]*(bounds[2]-bounds[0]))/width;
+            p[i+1]=(bounds[1]+p[i+1]*(bounds[3]-bounds[1]))/height;
+        }
+        return valid(p) ? new Quad(p) : null;
+    }
+
     float[] pixels(int width, int height) {
         float[] xy = coordinates();
         for (int i = 0; i < 8; i++) xy[i] *= (i % 2 == 0 ? width : height);

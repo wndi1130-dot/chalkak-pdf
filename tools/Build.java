@@ -16,7 +16,7 @@ class Build {
     static final boolean WIN = File.separatorChar == '\\';
     static final String EXE = WIN ? ".exe" : "";
     static final Path BIN = Path.of(System.getProperty("java.home"), "bin");
-    static final List<String> CORE = List.of("Draft", "Selection", "Quad", "Detector", "OutlineModel", "Page", "PaperTone", "Lighting", "ScanQuality", "PaperCorners", "CornerSession", "JpegPdf");
+    static final List<String> CORE = List.of("Draft", "Selection", "Quad", "Detector", "OutlineModel", "Page", "PaperTone", "Lighting", "ScanQuality", "OutlineTracker", "PageBoundary", "PageMask", "ForegroundSession", "PaperCorners", "CornerSession", "JpegPdf");
     static final Path KEYS = Path.of(".local", "signing");
     static final Path CACHE = Path.of(".local", "dependencies");
     static final String MODEL_BASE = "https://huggingface.co/kittypdf/DocAligner-ONNX/";
@@ -28,13 +28,16 @@ class Build {
 
     public static void main(String[] args) throws Exception {
         String action = args.length == 0 ? "all" : args[0];
-        if (!List.of("all", "test", "train", "apk").contains(action))
-            throw new IllegalArgumentException("Use all, test, train or apk");
+        if (!List.of("all", "test", "train", "apk", "benchmark").contains(action))
+            throw new IllegalArgumentException("Use all, test, train, benchmark or apk");
         Files.createDirectories(OUT);
         temp = Files.createTempDirectory(OUT, "compile-");
         Files.createDirectories(CACHE);
         assets.put("corners.onnx", dependency("corners.onnx", MODEL_BASE + "resolve/" + MODEL_REV
                 + "/docaligner-lcnet100.onnx", "f4117b786e3a18470f3865c93f3c2bd69d9b998edd60f385574a5c665e79594e"));
+        assets.put("u2netp.onnx", dependency("u2netp.onnx",
+                "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx",
+                "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8"));
         if (!action.equals("apk")) {
             desktop = dependency("cpu.jar", ORT_BASE + "onnxruntime/1.23.2/onnxruntime-1.23.2.jar",
                     "e0ab4a1af57d2da09097202f2dfd691e390c82e81183314788ccde4cf7c3cc38");
@@ -42,6 +45,15 @@ class Build {
             for (String name : CORE) sources.add(SRC.resolve("main/java/com/chalkak/pdf/" + name + ".java").toString());
             Path classes = temp.resolve("jvm");
             compile(classes, sources, null);
+            if (action.equals("benchmark")) {
+                if (args.length != 3) throw new IllegalArgumentException("benchmark <FairScan v2.1 zip> <SmartDoc frames.tar.gz>");
+                if (!sha256(Path.of(args[1])).equals("3f0980c220c62229793bf5220f04e00a2d733aae24243921f2e29ee3a451bda2")
+                        || !sha256(Path.of(args[2])).equals("3acb8be143fc86c507d90d298097cba762e91a3abf7e2d35ccd5303e13a79eae"))
+                    throw new IOException("Expected the unmodified public archives listed in README.md");
+                run(List.of(java(), "-Djava.awt.headless=true", "-Xmx280m", "-XX:ActiveProcessorCount=2",
+                        "-cp", classes + File.pathSeparator + desktop, PKG + "PublicBenchmark", args[1], args[2]));
+                return;
+            }
             run(List.of(java(), "-Djava.awt.headless=true", "-Xmx192m", "-XX:ActiveProcessorCount=2",
                     "-cp", classes + File.pathSeparator + desktop, PKG + (action.equals("train") ? "Train" : "CoreTest")));
         }
@@ -94,6 +106,10 @@ class Build {
                 "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"));
         assets.put("licenses/DocAligner-NOTICE.txt", dependency("weights-notice.txt", modelInfo + "NOTICE.txt",
                 "35365747b3ee2797aa477406af3ac1f261efef3bbf26ae6e0f93695af5e7db92"));
+        assets.put("licenses/U2Net-Apache-2.0.txt", assets.get("licenses/DocAligner.txt"));
+        assets.put("licenses/rembg-MIT.txt", dependency("rembg-license.txt",
+                "https://raw.githubusercontent.com/danielgatis/rembg/main/LICENSE.txt",
+                "90a3215072968fd304669c5389f04f1274a587abdd0507d99dead0f5511f8999"));
         assets.put("licenses/onnxruntime.txt", dependency("ort-license.txt", ortInfo + "LICENSE",
                 "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"));
         assets.put("licenses/onnxruntime-ThirdPartyNotices.txt", dependency("ort-third-party.txt", ortInfo + "ThirdPartyNotices.txt",
@@ -113,6 +129,11 @@ class Build {
             Files.copy(entry.getValue(), output);
             output.closeEntry();
         }
+        output.putNextEntry(new ZipEntry("assets/licenses/U2Net-NOTICE.txt"));
+        output.write(("U-2-Net small model by Xuebin Qin and contributors, Apache-2.0.\n"
+                + "https://github.com/NathanUA/U-2-Net\nUnmodified ONNX release distributed by rembg (MIT).\n"
+                + "https://github.com/danielgatis/rembg/releases/tag/v0.0.0\n").getBytes(StandardCharsets.UTF_8));
+        output.closeEntry();
         try (ZipFile archive = new ZipFile(ortAar.toFile())) {
             for (String abi : List.of("arm64-v8a", "armeabi-v7a", "x86_64", "x86")) {
                 for (String name : List.of("libonnxruntime.so", "libonnxruntime4j_jni.so")) {
@@ -234,7 +255,8 @@ class Build {
             pb.environment().put("CHALKAK_INSTALL_PASS", signingPass);
         Process p = pb.start();
         try {
-            if (!p.waitFor(720, TimeUnit.SECONDS)) throw new IOException("Timed out: " + command.get(0));
+            int limit = command.contains(PKG + "PublicBenchmark") ? 5400 : 720;
+            if (!p.waitFor(limit, TimeUnit.SECONDS)) throw new IOException("Timed out: " + command.get(0));
             if (p.exitValue() != 0) throw new IOException(command.get(0) + " failed (" + p.exitValue() + ")");
         } finally {
             if (p.isAlive()) {

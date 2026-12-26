@@ -11,7 +11,7 @@ import java.util.UUID;
 
 /** Owned by the single document worker. Commit the page index before pruning any previous JPEG. */
 final class Shelf {
-    private static final int VERSION = 1;
+    private static final int VERSION = 2;
     final File directory;
     private final AtomicFile index;
 
@@ -104,11 +104,21 @@ final class Shelf {
 
     Page prepare(byte[] jpeg) throws IOException { return prepare(jpeg, null); }
 
-    private Page prepare(byte[] jpeg, Quad hint) throws IOException {
+    Page fromPdf(byte[] jpeg) throws IOException {
+        String id = writePhoto(jpeg);
+        return new Page(id, Quad.FULL, Quad.FULL, 0, Page.Tone.COLOR, false);
+    }
+
+    private String writePhoto(byte[] jpeg) throws IOException {
         String id = UUID.randomUUID().toString();
         AtomicFile photo = new AtomicFile(new File(directory, id + ".jpg"));
         atomic(photo, stream -> stream.write(jpeg));
-        return Imaging.analyze(context, photo.getBaseFile(), id, hint);
+        return id;
+    }
+
+    private Page prepare(byte[] jpeg, Quad hint) throws IOException {
+        String id = writePhoto(jpeg);
+        return Imaging.analyze(context, new File(directory, id + ".jpg"), id, hint);
     }
 
     Draft capture(Draft prev, boolean replace, byte[] jpeg) throws IOException {
@@ -136,6 +146,7 @@ final class Shelf {
                 s.writeInt(p.turns);
                 s.writeUTF(p.tone.name());
                 s.writeBoolean(p.blurry);
+                s.writeBoolean(p.review);
             }
         });
     }
@@ -148,13 +159,14 @@ final class Shelf {
 
     Draft read() throws IOException {
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(index.openRead()))) {
-            if (in.readInt() != VERSION) throw new IOException("Unknown draft format");
+            int version = in.readInt();
+            if (version != 1 && version != VERSION) throw new IOException("Unknown draft format");
             int selected = in.readInt(), n = in.readInt();
             if (n < 0 || n > (persistent ? Draft.ARCHIVE_CAPACITY : Draft.LIMIT)) throw new IOException("Invalid page count");
             ArrayList<Page> pages = new ArrayList<>();
             for (int i = 0; i < n; i++) {
                 Page page = new Page(in.readUTF(), in.readBoolean() ? quad(in) : null, quad(in),
-                        in.readInt(), Page.Tone.valueOf(in.readUTF()), in.readBoolean());
+                        in.readInt(), Page.Tone.valueOf(in.readUTF()), in.readBoolean(), version >= 2 && in.readBoolean());
                 if (!source(page).isFile()) throw new IOException("Original photo unavailable");
                 pages.add(page);
             }

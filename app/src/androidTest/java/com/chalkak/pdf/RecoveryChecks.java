@@ -44,6 +44,20 @@ final class RecoveryChecks {
             Draft draft = shelf.capture(Draft.EMPTY, false, DeviceChecks.fixture(1));
             File index = new File(dir, "draft");
             File bak = new File(dir, "draft.bak");
+            // Simulate the previous release's page record without the review flag.
+            Page beforeUpgrade = draft.current();
+            Shelf.atomic(new AtomicFile(index), out -> {
+                out.writeInt(1);
+                out.writeInt(0);
+                out.writeInt(1);
+                out.writeUTF(beforeUpgrade.id);
+                out.writeBoolean(false);
+                for (float edge : beforeUpgrade.crop.coordinates()) out.writeFloat(edge);
+                out.writeInt(beforeUpgrade.turns);
+                out.writeUTF(beforeUpgrade.tone.name());
+                out.writeBoolean(beforeUpgrade.blurry);
+            });
+            check(shelf.read().current().id.equals(beforeUpgrade.id), "Legacy draft not readable");
             check(index.renameTo(bak), "create legacy backup-only window");
             if (shelf.read().size() != 1) problems.add("backup-only draft");
             if (bak.exists()) check(bak.renameTo(index), "restore fixture");

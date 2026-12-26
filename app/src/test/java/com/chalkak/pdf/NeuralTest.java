@@ -46,7 +46,7 @@ final class NeuralTest {
                 Scenes view = new Scenes(rng, i % 6, false);
                 PaperCorners learned = engine.predict(Scenes.W, Scenes.H, view.pixels);
                 if (learned != null) network++;
-                Quad chosen = Detector.combine(Scenes.W, Scenes.H, view.pixels, learned);
+                Quad chosen = engine.find(Scenes.W, Scenes.H, view.pixels, false);
                 if (chosen != null && chosen.distance(view.answer) < 0.035) correct++;
             }
             System.out.println("Model-only proposals " + network + "/18; fused accurate " + correct + "/18");

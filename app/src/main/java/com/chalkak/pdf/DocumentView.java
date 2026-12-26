@@ -11,6 +11,8 @@ final class DocumentView extends View {
     enum Use { LIVE, CROP, PREVIEW }
     interface Meter { boolean at(float x, float y); }
     Meter meter;
+    Runnable onAdjustment;
+    private boolean adjusted;
     private long showFocusUntil;
     private float focusX, focusY;
     private static final int NEXT = 0x02020001, LEFT = NEXT + 1, UP = NEXT + 2, RIGHT = NEXT + 3, DOWN = NEXT + 4;
@@ -57,7 +59,13 @@ final class DocumentView extends View {
         invalidate();
     }
 
-    void outline(Quad q) { quad = q; invalidate(); }
+    void outline(Quad q) { quad = q; adjusted = false; invalidate(); }
+    boolean adjusted() { return adjusted; }
+
+    private void manualEdit() {
+        adjusted = true;
+        if (onAdjustment != null) onAdjustment.run();
+    }
     Quad outline() { return quad; }
     boolean loaded() { return image != null; }
 
@@ -275,6 +283,7 @@ final class DocumentView extends View {
                 }
                 break;
             case MotionEvent.ACTION_UP:
+                if (dragStart != null && !dragStart.equals(quad)) manualEdit();
                 performClick();
                 drag = -1;
                 break;
@@ -312,6 +321,7 @@ final class DocumentView extends View {
             float y = action == UP ? -0.01f : action == DOWN ? 0.01f : 0;
             if (selected < 4) quad = quad.move(selected, quad.x(selected)+x, quad.y(selected)+y);
             else quad = quad.moveEdge(selected-4, x, y);
+            if (action != NEXT) manualEdit();
             fit();
             setContentDescription(NAMES[selected] + ", 가로 " + Math.round(100*(hx(selected)-box.left)/box.width())
                     + " 세로 " + Math.round(100*(hy(selected)-box.top)/box.height()) + " 퍼센트");

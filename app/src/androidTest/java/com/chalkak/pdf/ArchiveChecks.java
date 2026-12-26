@@ -34,6 +34,10 @@ final class ArchiveChecks {
             }
             Draft archive = new Shelf(ctx, dir).archive().read();
             check(archive.size() == 3 && archive.pages.get(2).turns == 1, "Cold restart");
+            Quad vicinity = new Quad(.065f,.08f,.93f,.09f,.93f,.945f,.07f,.945f);
+            Quad refound = Imaging.search(ctx, store.source(archive.pages.get(0)), vicinity);
+            check(PaperFinder.foregroundReady(), "Native foreground session");
+            check(refound != null && refound.distance(DeviceChecks.PAPER) < .04, "Search area remap");
             byte[][] originals = new byte[3][];
             for (int i = 0; i < 3; i++) originals[i] = Files.readAllBytes(store.source(archive.pages.get(i)).toPath());
             // Recreate a crash after the archive index was committed but before clearing the working index.

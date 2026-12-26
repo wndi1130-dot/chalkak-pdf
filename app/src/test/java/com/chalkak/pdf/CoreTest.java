@@ -12,6 +12,7 @@ public final class CoreTest {
         geometry();
         SelectionTest.run();
         NeuralTest.run();
+        ForegroundChecks.run();
         DraftTest.run();
         tone();
         JpegPdfTest.run();
@@ -34,6 +35,10 @@ public final class CoreTest {
             q = q.move(i % 4, random.nextFloat() * 1.4f - .2f, random.nextFloat() * 1.4f - .2f);
             check(Quad.valid(q.coordinates()) && q.aspect(300, 400) > 0, "Invalid drag " + i);
             int n = i % 4;
+            int[] crop = q.searchArea(1080, 1440);
+            check(crop[0]>=0 && crop[1]>=0 && crop[2]<=1080 && crop[3]<=1440, "Region exceeds input");
+            Quad mapped = Quad.FULL.inPhoto(crop,1080,1440);
+            check(mapped!=null && Quad.area(mapped.coordinates()) + .00001 >= Quad.area(q.coordinates()), "Search ROI");
             Quad moved = q.moveEdge(n, random.nextFloat()*2-1, random.nextFloat()*2-1);
             check(Quad.valid(moved.coordinates()), "Crossed edge " + i);
             for (int k : new int[]{(n + 2) & 3, (n + 3) & 3})
