@@ -320,6 +320,7 @@ final class UiChecks {
                     int matches=0;
                     if (hint != null) for (int turn=0;turn<4;turn++)
                         if (Detector.verifySameFrame(w,h,pixels,null,hint.rotated(turn))!=null) matches++;
+                    if (matches == 1) check(cropped, "A verifiable shutter outline was ignored");
                     int detectedSizes=0;
                     for(int longest : new int[]{192,256,384,480}) {
                         Bitmap preview = Bitmap.createScaledBitmap(measured, w*longest/Math.max(w,h),

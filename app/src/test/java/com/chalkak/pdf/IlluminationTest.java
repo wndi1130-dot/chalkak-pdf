@@ -48,6 +48,8 @@ final class IlluminationTest {
         check(((red >> 16)&255) - (red&255) > 75, "Stamp faded");
         int[] blank = new int[192*256];
         check(ScanQuality.advice(null,blank,192,256) == ScanQuality.Advice.DARK, "Dark advice");
+        check(Detector.recoveryGuide(192,256,blank,new Quad(.1f,.1f,.9f,.1f,.9f,.9f,.1f,.9f)) == null,
+                "Old guide alone cannot authorize a crop");
         check(Detector.verifyPreview(192,256,blank,null,new Quad(.1f,.1f,.9f,.1f,.9f,.9f,.1f,.9f)) == null,
                 "Stale guide accepted on a blank photo");
         Quad page = new Quad(.1f,.1f,.9f,.1f,.9f,.9f,.1f,.9f);

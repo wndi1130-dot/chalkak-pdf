@@ -66,6 +66,7 @@ final class Imaging {
             PaperFinder.Finding result = PaperFinder.scan(context, w, h, rgb);
             Quad found = recovered ? Detector.verifySameFrame(w,h,rgb,result.outline,hint)
                     : Detector.verifyPreview(w, h, rgb, result.outline, hint);
+            if (recovered && found == null) found = Detector.recoveryGuide(w,h,rgb,hint);
             if (recovered && found == null && w >= 64 && h >= 64) {
                 int longEdge = Math.max(w,h);
                 int rw = Math.round(w*256f/longEdge), rh = Math.round(h*256f/longEdge);

@@ -94,6 +94,20 @@ final class Detector {
         return supported >= 0.58 ? adjusted : still;
     }
 
+    // A restored TextureView may use a different rotation from the camera sensor.
+    // Use a hint only when one orientation has independent evidence in this exact image.
+    static Quad recoveryGuide(int w, int h, int[] rgb, Quad visible) {
+        if (visible == null || !supported(w,h,rgb)) return null;
+        Quad answer = null;
+        for (int turn = 0; turn < 4; turn++) {
+            Quad q = verifySameFrame(w,h,rgb,null,visible.rotated(turn));
+            if (q == null) continue;
+            if (answer != null && answer.distance(q) > .02) return null;
+            if (answer == null) answer = q;
+        }
+        return answer;
+    }
+
     static boolean plausible(Quad q, int w, int h) {
         float[] p = q.pixels(w, h);
         double[] lengths = new double[4];

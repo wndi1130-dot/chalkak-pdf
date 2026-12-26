@@ -452,7 +452,11 @@ public final class ScanActivity extends Activity {
             @Override public void recovered(Bitmap frame, int rotation, Quad outline) {
                 capturing = false;
                 if (!active || busy || screen != Screen.CAMERA) { frame.recycle(); return; }
-                acceptFrame(() -> Imaging.encodeRecovery(frame, rotation), outline, true);
+                Quad visible = guide == null ? null : guide.outline();
+                // The viewfinder freezes on the user's shutter press. Its outline is only a
+                // proposal: Imaging rechecks alignment against the recovered pixels.
+                Quad sourceHint = outline != null ? outline : (visible == null ? null : visible.rotated(rotation / 90));
+                acceptFrame(() -> Imaging.encodeRecovery(frame, rotation), sourceHint, true);
             }
             @Override public void failed() {
                 problem("카메라를 열 수 없어요", "카메라 사용이 가능한지 확인해 주세요.\n앞서 찍은 페이지는 그대로 있어요.", () -> camera(retaking));
