@@ -304,7 +304,36 @@ final class UiChecks {
             test.note("Synthetic image size " + dimensions.outWidth + "x" + dimensions.outHeight
                     + ", guide coverage " + (hint == null ? 0 : (int)Math.round(Quad.area(hint.coordinates())*100)));
             boolean fallback = ui(() -> value("recoveredPage") != null);
-            if (fallback) check(d.current().needsCheck(), "Recovered image bypassed review");
+            if (fallback) {
+                check(d.current().needsCheck(), "Recovered image bypassed review");
+                Bitmap measured = Imaging.load(new Shelf(test.getTargetContext()).source(d.current()), 560);
+                try {
+                    int w = measured.getWidth(), h = measured.getHeight();
+                    int[] pixels = Imaging.pixels(measured);
+                    int lo = w, hi = -1, top = h, bottom = -1, light = 0;
+                    for (int i=0;i<pixels.length;i++) if (PaperTone.gray(pixels[i])>190) {
+                        int x = i%w, y=i/w;
+                        lo = Math.min(lo,x); hi=Math.max(hi,x);
+                        top=Math.min(top,y); bottom=Math.max(bottom,y);
+                        light++;
+                    }
+                    int matches=0;
+                    if (hint != null) for (int turn=0;turn<4;turn++)
+                        if (Detector.verifySameFrame(w,h,pixels,null,hint.rotated(turn))!=null) matches++;
+                    int detectedSizes=0;
+                    for(int longest : new int[]{192,256,384,480}) {
+                        Bitmap preview = Bitmap.createScaledBitmap(measured, w*longest/Math.max(w,h),
+                                h*longest/Math.max(w,h),true);
+                        if (Detector.find(preview.getWidth(),preview.getHeight(),Imaging.pixels(preview))!=null)
+                            detectedSizes++;
+                        if (preview != measured) preview.recycle();
+                    }
+                    test.note("Generated target: white fraction=" + light*100/pixels.length
+                            + " bounds=" + lo + "," + top + "-" + hi + "," + bottom
+                            + " frame=" + w + "x" + h + " aligned rotations=" + matches
+                            + " reliable scales=" + detectedSizes);
+                } finally { measured.recycle(); }
+            }
             check(PaperFinder.ready(), "On-device detection session");
             ui(() -> { activity.export(); return null; });
             await("export", () -> at(ScanActivity.Screen.DONE));
