@@ -36,12 +36,13 @@ final class ForegroundChecks {
 
         OutlineTracker tracker = new OutlineTracker();
         check(tracker.update(sheet, 100) == sheet && tracker.confirmed(101)==null,"Unstable preview");
+        check(tracker.atShutter(101) != null && tracker.atShutter(2000) == null, "Shutter hint age");
         tracker.update(sheet, 350);
         check(tracker.confirmed(360)!=null, "Stable preview");
         check(tracker.update(panel, 540).distance(sheet)<.001 && tracker.confirmed(550)==null,"One-frame jump");
         check(tracker.update(sheet, 700).distance(sheet)<.001, "Failed to recover stable edge");
         tracker.update(null, 800);
-        check(tracker.tryMask() && tracker.confirmed(810)==null, "Missed frame reused for cropping");
+        check(tracker.tryMask() && tracker.confirmed(810)==null && tracker.atShutter(810)==null, "Missed frame reused for cropping");
         tracker.update(null, 1000);
         check(tracker.update(null,1200)==null,"Preview did not expire");
         tracker.update(sheet,1500);

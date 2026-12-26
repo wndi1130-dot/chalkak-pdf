@@ -102,7 +102,7 @@ final class Shelf {
         }
     }
 
-    Page prepare(byte[] jpeg) throws IOException { return prepare(jpeg, null); }
+    Page prepare(byte[] jpeg) throws IOException { return prepare(jpeg, null, false); }
 
     Page fromPdf(byte[] jpeg) throws IOException {
         String id = writePhoto(jpeg);
@@ -116,9 +116,9 @@ final class Shelf {
         return id;
     }
 
-    private Page prepare(byte[] jpeg, Quad hint) throws IOException {
+    private Page prepare(byte[] jpeg, Quad hint, boolean recovered) throws IOException {
         String id = writePhoto(jpeg);
-        return Imaging.analyze(context, new File(directory, id + ".jpg"), id, hint);
+        return Imaging.analyze(context, new File(directory, id + ".jpg"), id, hint, recovered);
     }
 
     Draft capture(Draft prev, boolean replace, byte[] jpeg) throws IOException {
@@ -130,7 +130,7 @@ final class Shelf {
     }
 
     Draft capture(Draft prev, boolean replace, byte[] jpeg, Quad hint, boolean recovered) throws IOException {
-        Page p = prepare(jpeg, hint);
+        Page p = prepare(jpeg, hint, recovered);
         if (recovered) p = new Page(p.id, p.detected, p.crop, p.turns, p.tone, p.blurry, true);
         Draft next = replace ? prev.replace(p) : prev.add(p);
         save(next);

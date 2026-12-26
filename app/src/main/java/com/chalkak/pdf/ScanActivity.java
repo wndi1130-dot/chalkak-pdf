@@ -449,10 +449,10 @@ public final class ScanActivity extends Activity {
                 capturing = false;
                 accept(jpeg, feed == null ? null : feed.confirmedPreview());
             }
-            @Override public void recovered(Bitmap frame, int rotation) {
+            @Override public void recovered(Bitmap frame, int rotation, Quad outline) {
                 capturing = false;
                 if (!active || busy || screen != Screen.CAMERA) { frame.recycle(); return; }
-                acceptFrame(() -> Imaging.encodeRecovery(frame, rotation), null, true);
+                acceptFrame(() -> Imaging.encodeRecovery(frame, rotation), outline, true);
             }
             @Override public void failed() {
                 problem("카메라를 열 수 없어요", "카메라 사용이 가능한지 확인해 주세요.\n앞서 찍은 페이지는 그대로 있어요.", () -> camera(retaking));

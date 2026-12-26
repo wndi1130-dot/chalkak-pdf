@@ -80,7 +80,12 @@ final class Detector {
     }
 
     static Quad verifyPreview(int w, int h, int[] rgb, Quad still, Quad preview) {
-        if (!supported(w, h, rgb) || preview == null || Math.abs(w / (double) h - 0.75) > 0.02 || !plausible(preview, w, h)) return still;
+        if (Math.abs(w / (double) h - 0.75) > 0.02) return still;
+        return verifySameFrame(w,h,rgb,still,preview);
+    }
+
+    static Quad verifySameFrame(int w, int h, int[] rgb, Quad still, Quad preview) {
+        if (!supported(w, h, rgb) || preview == null || !plausible(preview, w, h)) return still;
         if (still != null && !encloses(preview, still)) return still;
         Detector frame = new Detector(w, h, rgb, null);
         Quad adjusted = frame.refine(preview);

@@ -58,13 +58,21 @@ final class Imaging {
         }
     }
 
-    static Page analyze(android.content.Context context, File file, String id, Quad hint) throws IOException {
+    static Page analyze(android.content.Context context, File file, String id, Quad hint, boolean recovered) throws IOException {
         Bitmap source = load(file, 560);
         try {
             int w = source.getWidth(), h = source.getHeight();
             int[] rgb = pixels(source);
             PaperFinder.Finding result = PaperFinder.scan(context, w, h, rgb);
-            Quad found = Detector.verifyPreview(w, h, rgb, result.outline, hint);
+            Quad found = recovered ? Detector.verifySameFrame(w,h,rgb,result.outline,hint)
+                    : Detector.verifyPreview(w, h, rgb, result.outline, hint);
+            if (recovered && found == null && w >= 64 && h >= 64) {
+                int longEdge = Math.max(w,h);
+                int rw = Math.round(w*256f/longEdge), rh = Math.round(h*256f/longEdge);
+                int[] smaller = Lighting.preview(rgb,w,h,rw,rh);
+                Quad retry = PaperFinder.find(context,rw,rh,smaller,true);
+                found = Detector.verifySameFrame(w,h,rgb,null,retry);
+            }
             Quad crop = found == null ? Quad.FULL : found;
             return new Page(id, found, crop, 0, found == null ? Page.Tone.COLOR : Page.Tone.PAPER,
                     PaperTone.blurry(rgb, w, h, crop), result.review || found != result.outline);

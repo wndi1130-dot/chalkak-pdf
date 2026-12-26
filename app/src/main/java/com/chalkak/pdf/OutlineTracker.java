@@ -41,6 +41,10 @@ final class OutlineTracker {
         return shown;
     }
 
+    Quad atShutter(long now) {
+        return missed == 0 && pending == null && now >= lastSeen && now-lastSeen <= 1200 ? shown : null;
+    }
+
     Quad confirmed(long now) {
         return stable >= 2 && pending == null && now >= lastSeen && now-lastSeen <= 1400 ? shown : null;
     }

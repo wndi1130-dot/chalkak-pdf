@@ -293,10 +293,16 @@ final class UiChecks {
             while (SystemClock.elapsedRealtime() < until && !ui(() -> ((DocumentView) value("guide")).outline() != null))
                 SystemClock.sleep(180);
             boolean overlay = ui(() -> ((DocumentView) value("guide")).outline() != null);
+            Quad hint = ui(() -> ((DocumentView) value("guide")).outline());
             ui(() -> { invoke("takePhoto"); return null; });
             awaitImage(ScanActivity.Screen.REVIEW, 1);
             Draft d = ui(() -> (Draft) value("draft"));
             boolean cropped = d.current().detected != null;
+            BitmapFactory.Options dimensions = new BitmapFactory.Options();
+            dimensions.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(new Shelf(test.getTargetContext()).source(d.current()).getPath(), dimensions);
+            test.note("Synthetic image size " + dimensions.outWidth + "x" + dimensions.outHeight
+                    + ", guide coverage " + (hint == null ? 0 : (int)Math.round(Quad.area(hint.coordinates())*100)));
             boolean fallback = ui(() -> value("recoveredPage") != null);
             if (fallback) check(d.current().needsCheck(), "Recovered image bypassed review");
             check(PaperFinder.ready(), "On-device detection session");

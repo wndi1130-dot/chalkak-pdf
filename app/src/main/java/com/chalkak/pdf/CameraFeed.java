@@ -36,7 +36,7 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
         void outline(Quad q);
         default void guidance(ScanQuality.Advice advice) {}
         void captured(byte[] jpeg);
-        default void recovered(Bitmap frame, int degrees) { frame.recycle(); failed(); }
+        default void recovered(Bitmap frame, int degrees, Quad outline) { frame.recycle(); failed(); }
         void failed();
     }
 
@@ -57,6 +57,7 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
     private Surface preview;
     private ImageReader reader;
     private Bitmap shutterFrame;
+    private Quad shutterOutline;
     private int frameRotation, streamLongEdge;
     private boolean clickPlayed;
     private boolean flashAvailable, torch, continuous;
@@ -345,6 +346,8 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
         int width = Math.round(longest*Math.min(1f,ratio));
         int height = Math.round(longest/Math.max(1f,ratio));
         frameRotation = (holdingDegrees + 90*Math.max(0,displayTurn))%360;
+        Quad current = tracker.atShutter(android.os.SystemClock.elapsedRealtime());
+        shutterOutline = current == null ? null : current.rotated(frameRotation / 90);
         if (width < 240 || height < 240 || !view.isAvailable()) return;
         try { shutterFrame = view.getBitmap(width, height); }
         catch (RuntimeException | OutOfMemoryError unavailable) { shutterFrame = null; }
@@ -364,7 +367,7 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
         int rotation = frameRotation;
         click();
         close();
-        events.recovered(image, rotation);
+        events.recovered(image, rotation, shutterOutline);
     }
 
     boolean shoot() {
