@@ -1210,6 +1210,7 @@ public final class ScanActivity extends Activity {
                     if (current(id)) { busy = false; done.accept(value); }
                 });
             } catch (IOException | RuntimeException | OutOfMemoryError e) {
+                android.util.Log.w("ChalkakCamera", "Document operation " + e.getClass().getSimpleName());
                 main.post(() -> { if (current(id)) { busy = false; error.run(); } });
             }
         });

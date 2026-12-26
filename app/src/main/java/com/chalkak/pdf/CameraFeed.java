@@ -346,11 +346,19 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
                     if (state == State.CAPTURING) sound.play(MediaActionSound.SHUTTER_CLICK);
                 }
                 @Override public void onCaptureFailed(CameraCaptureSession s, CaptureRequest r, CaptureFailure failure) {
-                    if (state == State.CAPTURING) fail();
+                    if (state == State.CAPTURING) {
+                        android.util.Log.w("ChalkakCamera", "Still callback reason=" + failure.getReason()
+                                + " exposed=" + failure.wasImageCaptured());
+                        fail();
+                    }
                 }
             }, main);
             return true;
-        } catch (CameraAccessException | RuntimeException e) { fail(); return false; }
+        } catch (CameraAccessException | RuntimeException e) {
+            android.util.Log.w("ChalkakCamera", "Still request " + e.getClass().getSimpleName());
+            fail();
+            return false;
+        }
     }
 
     private void onPhoto(ImageReader source) {
@@ -361,13 +369,18 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
             ByteBuffer buffer = image.getPlanes()[0].getBuffer();
             data = new byte[buffer.remaining()];
             buffer.get(data);
-        } catch (RuntimeException e) { fail(); return; }
+        } catch (RuntimeException e) {
+            android.util.Log.w("ChalkakCamera", "Reader " + e.getClass().getSimpleName());
+            fail();
+            return;
+        }
         close();
         events.captured(data);
     }
 
     private void fail() {
         if (state == State.CLOSED) return;
+        android.util.Log.w("ChalkakCamera", "Interrupted during " + state);
         close();
         events.failed();
     }

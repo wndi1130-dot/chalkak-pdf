@@ -3,6 +3,12 @@ set -euo pipefail
 # This job owns the disposable emulator. Never run against a USB device.
 serial="$(adb -e get-serialno)"
 [[ "$serial" == emulator-* ]]
+on_failure() {
+  # Limit diagnostics to the synthetic emulator and to camera framework / application labels.
+  adb -s "$serial" logcat -d -t 2400 -s ChalkakCamera Camera3-Device CameraDevice-JV-0 CameraDevice-JV-10 \
+    | grep -E 'ChalkakCamera|Failed|Error|timeout' | tail -35 || true
+}
+trap on_failure ERR
 adb -s "$serial" install -g out/chalkak-pdf.apk
 adb -s "$serial" install out/device-checks.apk
 for mode in core recovery archive import ui tray-ui capture-pdf cleanup; do
