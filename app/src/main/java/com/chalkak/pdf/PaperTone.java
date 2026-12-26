@@ -8,7 +8,7 @@ final class PaperTone {
     private final int[] white;
 
     PaperTone(int width, int height) {
-        step = Math.max(24, Math.min(width, height) / 12);
+        step = Math.max(24, Math.min(width, height) / 26);
         cols = (width + step - 1) / step;
         rows = (height + step - 1) / step;
         white = new int[cols * rows];
@@ -29,7 +29,7 @@ final class PaperTone {
             int remaining = ((end - tx * step + 1) / 2) * ((length + 1) / 2) * 14 / 100;
             int level = 255;
             while (level > 0 && (remaining -= histogram[level]) >= 0) level--;
-            white[top / step * cols + tx] = Math.max(114, level);
+            white[top / step * cols + tx] = Math.max(94, level);
         }
     }
 

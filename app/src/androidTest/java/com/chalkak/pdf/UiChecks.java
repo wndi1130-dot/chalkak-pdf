@@ -95,8 +95,13 @@ final class UiChecks {
         b.recycle();
     }
 
-    void exercise(boolean realCamera) throws Exception {
+    void exerciseTray() throws Exception { exercise(false, true); }
+
+    void exercise(boolean realCamera) throws Exception { exercise(realCamera, false); }
+
+    private void exercise(boolean realCamera, boolean trayOnly) throws Exception {
         check(new Shelf(test.getTargetContext()).read().size() == 0, "An existing draft is open");
+        check(new Shelf(test.getTargetContext()).archive().read().size() == 0, "User archive is not empty");
         Intent start = new Intent(test.getTargetContext(), ScanActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         Instrumentation.ActivityMonitor monitor = test.addMonitor(ScanActivity.class.getName(), null, false);
         test.getTargetContext().startActivity(start);
@@ -107,13 +112,18 @@ final class UiChecks {
         try {
             await("camera screen", () -> at(ScanActivity.Screen.CAMERA));
             if (realCamera) { camera(); return; }
-            isolated = new Shelf(new File(test.getTargetContext().getNoBackupFilesDir(), "ui-checks"));
+            isolated = new Shelf(test.getTargetContext(), new File(test.getTargetContext().getNoBackupFilesDir(), "ui-checks"));
+            Shelf dedicatedArchive = isolated.archive();
+            dedicatedArchive.clear();
             ui(() -> {
                 invoke("closeFeed");
                 field("shelf").set(activity, isolated);
+                field("archiveStore").set(activity, dedicatedArchive);
+                field("archiveLibrary").set(activity, new Library(activity.getContentResolver(), dedicatedArchive));
                 field("library").set(activity, new Library(activity.getContentResolver(), isolated));
                 return null;
             });
+            if (trayOnly) { tray(dedicatedArchive); return; }
             SystemClock.sleep(280);
             shot("capture-layout");
             byte[] first = DeviceChecks.fixture(1);
@@ -127,9 +137,13 @@ final class UiChecks {
             shot("crop");
             ui(() -> { invoke("review"); return null; });
             awaitImage(ScanActivity.Screen.REVIEW, 1);
+            ui(() -> { field("retaking").setBoolean(activity, true); activity.accept(first); return null; });
+            awaitImage(ScanActivity.Screen.REVIEW, 1);
+            check(ui(() -> value("undo") != null), "Retake undo missing");
             byte[] second = DeviceChecks.fixture(2);
             ui(() -> { activity.accept(second); return null; });
             awaitImage(ScanActivity.Screen.REVIEW, 2);
+            check(ui(() -> value("undo") == null), "Prior retake could remove an appended page");
             await("both thumbnails", () -> loadedImages((View) value("host")) >= 2);
             SystemClock.sleep(180);
             shot("pages");
@@ -162,7 +176,82 @@ final class UiChecks {
             }
         } finally {
             ui(() -> { invoke("closeFeed"); activity.finish(); return null; });
-            if (isolated != null) isolated.clear();
+            if (isolated != null) { isolated.archive().clear(); isolated.clear(); }
+        }
+    }
+
+    private void tray(Shelf store) throws Exception {
+        for (int i = 0; i < 3; i++) {
+            byte[] fixture = DeviceChecks.fixture(i + 1);
+            ui(() -> { invoke("closeFeed"); activity.accept(fixture); return null; });
+            awaitImage(ScanActivity.Screen.REVIEW, 1);
+            ui(() -> { activity.keep(); activity.keep(); return null; });
+            int expected = i + 1;
+            await("kept", () -> at(ScanActivity.Screen.CAMERA) && ((Draft) value("archive")).size() == expected);
+        }
+        ui(() -> { activity.openTray(); return null; });
+        await("tray grid", () -> at(ScanActivity.Screen.TRAY) && loadedImages((View) value("host")) >= 3);
+        Draft selected = ui(() -> {
+            Selection selection = (Selection) value("selection");
+            Draft kept = (Draft) value("archive");
+            selection.toggle(kept.pages.get(2));
+            selection.toggle(kept.pages.get(0));
+            selection.setTapOrder(true);
+            ((ArchiveGrid) value("archiveGrid")).refresh(selection);
+            return selection.chosen(kept);
+        });
+        check(selected.size() == 2, "Selection count");
+        ui(() -> {
+            Method export = ScanActivity.class.getDeclaredMethod("exportPages", Draft.class, boolean.class);
+            export.setAccessible(true);
+            export.invoke(activity, selected, true);
+            return null;
+        });
+        await("tray PDF", () -> at(ScanActivity.Screen.DONE));
+        Library.Saved result = ui(() -> (Library.Saved) value("saved"));
+        try {
+            check(result.count == 2 && store.read().size() == 3, "Tray export lost pages");
+            ui(() -> { activity.openTray(); return null; });
+            await("retained", () -> at(ScanActivity.Screen.TRAY) && ((Selection) value("selection")).size() == 0);
+            check(store.read().size() == 3, "Return to tray");
+            test.note("UI: store 3 singles, rapid repeated keep, select 3-1, export and retain all originals");
+        } finally {
+            check(test.getTargetContext().getContentResolver().delete(result.uri, null, null) == 1, "release tray PDF");
+        }
+    }
+
+    void syntheticCapture() throws Exception {
+        if (!"ranchu".equals(android.os.Build.HARDWARE) && !"goldfish".equals(android.os.Build.HARDWARE))
+            throw new SecurityException("Only a disposable Android emulator may capture the generated target");
+        check(new Shelf(test.getTargetContext()).read().size() == 0, "Unexpected draft");
+        check(new Shelf(test.getTargetContext()).archive().read().size() == 0, "Unexpected archive");
+        Intent start = new Intent(test.getTargetContext(), ScanActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Instrumentation.ActivityMonitor monitor = test.addMonitor(ScanActivity.class.getName(), null, false);
+        test.getTargetContext().startActivity(start);
+        activity = (ScanActivity) test.waitForMonitorWithTimeout(monitor, 30000);
+        test.removeMonitor(monitor);
+        check(activity != null, "Camera activity");
+        try {
+            await("camera", () -> at(ScanActivity.Screen.CAMERA) && ((View) value("shutter")).isEnabled());
+            SystemClock.sleep(1500);
+            boolean overlay = ui(() -> ((DocumentView) value("guide")).outline() != null);
+            ui(() -> { invoke("takePhoto"); return null; });
+            awaitImage(ScanActivity.Screen.REVIEW, 1);
+            Draft d = ui(() -> (Draft) value("draft"));
+            boolean cropped = d.current().detected != null;
+            check(PaperFinder.ready(), "On-device detection session");
+            ui(() -> { activity.export(); return null; });
+            await("export", () -> at(ScanActivity.Screen.DONE));
+            Library.Saved saved = ui(() -> (Library.Saved) value("saved"));
+            try (android.os.ParcelFileDescriptor fd = test.getTargetContext().getContentResolver()
+                    .openFileDescriptor(saved.uri, "r"); android.graphics.pdf.PdfRenderer pdf = new android.graphics.pdf.PdfRenderer(fd)) {
+                check(pdf.getPageCount() == 1 && saved.bytes > 1000, "Camera file");
+                test.note("Camera2 to PDF: 1 page, " + saved.bytes + " bytes; preview=" + overlay + ", cropped=" + cropped);
+            } finally {
+                test.getTargetContext().getContentResolver().delete(saved.uri, null, null);
+            }
+        } finally {
+            ui(() -> { invoke("closeFeed"); activity.finish(); return null; });
         }
     }
 

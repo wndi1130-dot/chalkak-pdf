@@ -15,11 +15,73 @@ final class Shelf {
     final File directory;
     private final AtomicFile index;
 
-    Shelf(Context context) { this(new File(context.getNoBackupFilesDir(), "scans")); }
+    private final Context context;
+    private final boolean persistent;
 
-    Shelf(File directory) {
+    Shelf(Context context) { this(context, new File(context.getNoBackupFilesDir(), "scans"), false); }
+
+    Shelf(File directory) { this(null, directory, false); }
+
+    Shelf(Context context, File directory) { this(context, directory, false); }
+
+    private Shelf(Context context, File directory, boolean persistent) {
+        this.context = context == null || context.getApplicationContext() == null ? context : context.getApplicationContext();
         this.directory = directory;
-        this.index = new AtomicFile(new File(directory, "draft"));
+        this.persistent = persistent;
+        index = new AtomicFile(new File(directory, "draft"));
+    }
+
+    Shelf archive() { return new Shelf(context, new File(directory, "kept"), true); }
+
+    boolean sameExport(String revision) throws IOException {
+        if (persistent) return true;
+        Draft live = read();
+        return live.size() == 0 || (revision != null && revision.equals(live.revision()));
+    }
+
+    void afterExport() {
+        if (persistent) return;
+        try { clear(); }
+        catch (IOException ignored) { /* The published PDF is valid. The draft is safe to retry. */ }
+    }
+
+    // Copy first, commit the archive next, and only then retire the working draft.
+    Draft store(Draft incoming, Shelf working) throws IOException {
+        if (!persistent || working.persistent || incoming.size() == 0) throw new IOException("Invalid archive operation");
+        Draft existing = read();
+        Draft next = existing.appendUnique(incoming);
+        for (Page page : incoming.excluding(existing).pages) {
+            File src = working.source(page);
+            File dest = source(page);
+            long size = src.length();
+            if (size == 0) throw new IOException("Missing page");
+            atomic(new AtomicFile(dest), out -> {
+                try (BufferedInputStream input = new BufferedInputStream(new FileInputStream(src))) {
+                    byte[] buffer = new byte[65536];
+                    for (int n; (n = input.read(buffer)) != -1;) out.write(buffer, 0, n);
+                }
+            });
+            if (dest.length() != size) throw new IOException("Incomplete archive copy");
+        }
+        save(next);
+        Draft confirmed = read();
+        if (confirmed.size() != next.size() || incoming.excluding(confirmed).size() != 0)
+            throw new IOException("Archive commit failed");
+        // If this cleanup is interrupted, restoreWorking discards the duplicate references on restart.
+        try { working.clear(); }
+        catch (IOException ignored) {
+            // Already committed and verified. Reconciliation handles a full disk without duplicating this batch.
+        }
+        return confirmed;
+    }
+
+    Draft restoreWorking(Draft stored) throws IOException {
+        if (persistent) throw new IOException("Expected a draft");
+        Draft original = read();
+        Draft restored = original.excluding(stored);
+        if (restored != original) save(restored);
+        prune(restored);
+        return restored;
     }
 
     File source(Page page) { return new File(directory, page.id + ".jpg"); }
@@ -44,13 +106,14 @@ final class Shelf {
         String id = UUID.randomUUID().toString();
         AtomicFile photo = new AtomicFile(new File(directory, id + ".jpg"));
         atomic(photo, stream -> stream.write(jpeg));
-        Page p = Imaging.analyze(photo.getBaseFile(), id);
+        Page p = Imaging.analyze(context, photo.getBaseFile(), id);
         Draft next = replace ? prev.replace(p) : prev.add(p);
         save(next);
         return next;
     }
 
     void save(Draft draft) throws IOException {
+        if (!persistent && draft.size() > Draft.LIMIT) throw new IOException("Draft limit");
         atomic(index, s -> {
             s.writeInt(VERSION);
             s.writeInt(draft.index);
@@ -77,7 +140,7 @@ final class Shelf {
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(index.openRead()))) {
             if (in.readInt() != VERSION) throw new IOException("Unknown draft format");
             int selected = in.readInt(), n = in.readInt();
-            if (n < 0 || n > Draft.LIMIT) throw new IOException("Invalid page count");
+            if (n < 0 || n > (persistent ? Draft.ARCHIVE_CAPACITY : Draft.LIMIT)) throw new IOException("Invalid page count");
             ArrayList<Page> pages = new ArrayList<>();
             for (int i = 0; i < n; i++) {
                 Page page = new Page(in.readUTF(), in.readBoolean() ? quad(in) : null, quad(in),
@@ -103,7 +166,9 @@ final class Shelf {
     }
 
     void clear() throws IOException {
-        save(Draft.EMPTY);
+        index.delete();
+        if (index.getBaseFile().exists() || new File(directory, "draft.bak").exists())
+            throw new IOException("Could not retire draft");
         prune(Draft.EMPTY);
     }
 }

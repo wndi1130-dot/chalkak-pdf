@@ -71,6 +71,13 @@ final class RecoveryChecks {
             Library.Saved recovered = new Library(resolver, shelf).recover();
             if (recovered == null || !recovered.uri.equals(saved.uri)) problems.add("undelivered export");
             check(shelf.read().size() == 0, "export draft not cleared");
+            Draft later = shelf.capture(Draft.EMPTY, false, DeviceChecks.fixture(2));
+            if (lib.recover() != null || !shelf.source(later.current()).isFile()
+                    || shelf.read().size() != 1) problems.add("older export replaced a later draft");
+            boolean invalidNameRejected = false;
+            try { lib.rename(saved, "a\r\nb"); }
+            catch (IOException rejected) { invalidNameRejected = true; }
+            if (!invalidNameRejected) problems.add("line break in file name");
             test.note("Recovery problems: " + problems);
             check(problems.isEmpty(), problems.toString());
         } finally {

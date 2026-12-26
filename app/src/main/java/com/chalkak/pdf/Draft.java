@@ -6,15 +6,26 @@ import java.util.List;
 
 final class Draft {
     static final int LIMIT = 100;
+    static final int ARCHIVE_CAPACITY = 10000;
     static final Draft EMPTY = new Draft(Collections.emptyList(), 0);
     final List<Page> pages;
     final int index;
 
     Draft(List<Page> pages, int selected) {
-        if (pages.size() > LIMIT || selected < 0 || selected >= Math.max(1, pages.size()))
+        if (pages.size() > ARCHIVE_CAPACITY || selected < 0 || selected >= Math.max(1, pages.size()))
             throw new IllegalArgumentException("Page out of range");
         this.pages = Collections.unmodifiableList(new ArrayList<>(pages));
         index = selected;
+    }
+
+    String revision() {
+        StringBuilder key = new StringBuilder();
+        for (Page p : pages) {
+            key.append(p.id).append('/').append(p.turns).append('/').append(p.tone.name());
+            for (float c : p.crop.coordinates()) key.append('/').append(Float.floatToIntBits(c));
+            key.append('|');
+        }
+        return key.toString();
     }
 
     int size() { return pages.size(); }
@@ -22,9 +33,27 @@ final class Draft {
     Draft select(int i) { return new Draft(pages, i); }
 
     Draft add(Page p) {
+        if (size() >= LIMIT) throw new IllegalArgumentException("Draft limit");
         List<Page> next = new ArrayList<>(pages);
         next.add(p);
         return new Draft(next, next.size() - 1);
+    }
+
+    Draft appendUnique(Draft incoming) {
+        java.util.HashSet<String> ids = new java.util.HashSet<>();
+        for (Page p : pages) ids.add(p.id);
+        List<Page> next = new ArrayList<>(pages);
+        for (Page p : incoming.pages) if (ids.add(p.id)) next.add(p);
+        return new Draft(next, 0);
+    }
+
+    Draft excluding(Draft saved) {
+        java.util.HashSet<String> ids = new java.util.HashSet<>();
+        for (Page p : saved.pages) ids.add(p.id);
+        List<Page> next = new ArrayList<>();
+        for (Page p : pages) if (!ids.contains(p.id)) next.add(p);
+        if (next.size() == pages.size()) return this;
+        return new Draft(next, Math.min(index, Math.max(0, next.size() - 1)));
     }
 
     Draft replace(Page p) {

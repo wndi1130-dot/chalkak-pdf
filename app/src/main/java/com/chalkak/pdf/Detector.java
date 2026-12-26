@@ -50,6 +50,72 @@ final class Detector {
         return new Detector(w, h, colors, sink).detect();
     }
 
+    static Quad combine(int w, int h, int[] rgb, PaperCorners learned) {
+        Detector detector = new Detector(w, h, rgb, null);
+        Quad edges = detector.detect();
+        if (learned == null) return edges;
+        if (detector.percentile(0.96) - detector.percentile(0.04) < 7) return edges;
+        if (!plausible(learned.quad, w, h)) return edges;
+        Quad snapped = detector.refine(learned.quad);
+        Quad model = learned.quad.distance(snapped) < 0.014 ? snapped : learned.quad;
+        if (edges != null && edges.distance(model) < 0.045) return edges;
+        double support = detector.boundarySupport(model);
+        if (support < 0.22 || (learned.minimum < 0.47 && support < 0.58)) return edges;
+        if (edges == null) return model;
+        // Prefer a supported outer sheet to a photograph or table printed inside it.
+        if (encloses(edges, model)) return edges;
+        if (encloses(model, edges) && learned.mean > 0.70) return model;
+        return learned.minimum >= 0.65 && support >= 0.49
+                && Quad.area(model.coordinates()) > Quad.area(edges.coordinates()) * 0.90 ? model : edges;
+    }
+
+    private static boolean plausible(Quad q, int w, int h) {
+        float[] p = q.pixels(w, h);
+        double[] lengths = new double[4];
+        for (int i = 0; i < 4; i++) {
+            int k = (i * 2 + 2) % 8;
+            lengths[i] = Math.hypot(p[k] - p[i * 2], p[k + 1] - p[i * 2 + 1]);
+        }
+        for (int i = 0; i < 2; i++) {
+            if (Math.min(lengths[i], lengths[i+2]) < 0.46 * Math.max(lengths[i], lengths[i+2])) return false;
+        }
+        return true;
+    }
+
+    private static boolean encloses(Quad outer, Quad inner) {
+        if (Quad.area(outer.coordinates()) < 1.08 * Quad.area(inner.coordinates())) return false;
+        for (int i = 0; i < 4; i++) {
+            int j = (i + 1) & 3;
+            double dx = outer.x(j) - outer.x(i), dy = outer.y(j) - outer.y(i);
+            for (int k = 0; k < 4; k++) {
+                double cross = dx * (inner.y(k) - outer.y(i)) - dy * (inner.x(k) - outer.x(i));
+                if (cross < -0.048 * Math.hypot(dx, dy)) return false;
+            }
+        }
+        return true;
+    }
+
+    private double boundarySupport(Quad q) {
+        float[] p = q.pixels(w, h);
+        double reach = Math.max(3, Math.min(w, h) * 0.017);
+        double support = 0;
+        for (int i = 0; i < 8; i += 2) {
+            int j = (i + 2) % 8;
+            double dx = p[j] - p[i], dy = p[j + 1] - p[i + 1];
+            double nx = -dy * reach / Math.hypot(dx, dy), ny = dx * reach / Math.hypot(dx, dy);
+            int positive = 0, negative = 0;
+            for (int k = 0; k < 32; k++) {
+                double t = 0.06 + 0.88 * (k + 0.5) / 32;
+                double x = p[i] + dx * t, y = p[i + 1] + dy * t;
+                double diff = sample(x + nx, y + ny) - sample(x - nx, y - ny);
+                if (diff > 6) positive++;
+                if (diff < -6) negative++;
+            }
+            support += Math.max(positive, negative) / 128.0;
+        }
+        return support;
+    }
+
     private int percentile(double fraction) {
         int need = (int) ((w - 2) * (h - 2) * fraction);
         for (int i = 0; i < 256; i++) if ((need -= histogram[i]) <= 0) return i;

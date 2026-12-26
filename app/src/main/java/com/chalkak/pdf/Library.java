@@ -53,10 +53,11 @@ final class Library {
         return new SimpleDateFormat("'스캔_'yyyyMMdd_HHmmss'.pdf'", Locale.ROOT).format(new Date());
     }
 
-    private void remember(Uri uri, int count) throws IOException {
+    private void remember(Uri uri, Draft draft) throws IOException {
         Shelf.atomic(journal, out -> {
             out.writeUTF(uri.toString());
-            out.writeInt(count);
+            out.writeInt(draft.size());
+            out.writeUTF(draft.revision());
         });
     }
 
@@ -77,9 +78,11 @@ final class Library {
     Saved recover() throws IOException {
         Uri uri;
         int count;
+        String revision;
         try (DataInputStream in = new DataInputStream(journal.openRead())) {
             uri = Uri.parse(in.readUTF());
             count = in.readInt();
+            revision = in.available() == 0 ? null : in.readUTF();
         } catch (FileNotFoundException e) {
             if (journal.getBaseFile().exists() || new File(shelf.directory, "export.bak").exists()) throw e;
             return null;
@@ -91,7 +94,11 @@ final class Library {
             if (c.moveToFirst()) {
                 if (c.getInt(0) == 0) {
                     Saved saved = new Saved(uri, c.getString(1), count, c.getLong(2));
-                    shelf.clear();
+                    if (!shelf.sameExport(revision)) {
+                        journal.delete();
+                        return null;
+                    }
+                    shelf.afterExport();
                     return saved;
                 }
                 // Only delete an unpublished row recorded by this app.
@@ -106,7 +113,7 @@ final class Library {
     Saved save(Draft draft, Progress progress) throws IOException {
         Saved previous = recover();
         if (previous != null) return previous;
-        if (draft.size() == 0) throw new IOException("No pages");
+        if (draft.size() == 0 || draft.size() > Draft.LIMIT) throw new IOException("Invalid PDF page count");
         ContentValues info = new ContentValues();
         String name = filename();
         info.put(DISPLAY_NAME, name);
@@ -117,7 +124,7 @@ final class Library {
         if (uri == null) throw new IOException("Cannot create PDF");
         boolean published = false;
         try {
-            remember(uri, draft.size());
+            remember(uri, draft);
             try (ParcelFileDescriptor pfd = resolver.openFileDescriptor(uri, "w")) {
                 if (pfd == null) throw new IOException("Download not writable");
                 try (FileOutputStream file = new ParcelFileDescriptor.AutoCloseOutputStream(pfd);
@@ -151,7 +158,7 @@ final class Library {
             try (Cursor c = resolver.query(uri, new String[]{DISPLAY_NAME}, null, null, null)) {
                 if (c != null && c.moveToFirst()) name = c.getString(0);
             } catch (RuntimeException ignored) { /* Already visible. Keep the proposed label. */ }
-            shelf.clear();
+            shelf.afterExport();
             return new Saved(uri, name, draft.size(), bytes);
         } finally {
             if (!published) {
@@ -177,7 +184,7 @@ final class Library {
     Saved rename(Saved old, String label) throws IOException {
         String name = label.trim().replaceAll("(?i)\\.pdf$", "").trim();
         if (name.isEmpty() || name.startsWith(".") || name.length() > 72
-                || name.matches(".*[\\\\/:*?\"<>|\\p{Cntrl}].*")) throw new IOException("Invalid file name");
+                || name.matches("(?s).*[\\\\/:*?\"<>|\\p{Cntrl}].*")) throw new IOException("Invalid file name");
         ContentValues v = new ContentValues();
         v.put(DISPLAY_NAME, name + ".pdf");
         if (resolver.update(old.uri, v, null, null) != 1) throw new IOException("Cannot rename");

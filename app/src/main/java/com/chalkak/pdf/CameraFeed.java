@@ -240,20 +240,20 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
         final Bitmap frame = sample;
         analysis.execute(() -> {
             Quad q;
-            try { q = Detector.find(frame.getWidth(), frame.getHeight(), Imaging.pixels(frame)); }
+            try { q = PaperFinder.find(context.getApplicationContext(), frame.getWidth(), frame.getHeight(), Imaging.pixels(frame)); }
             catch (RuntimeException e) { q = null; }
             finally { frame.recycle(); }
             final Quad next = q;
             main.post(() -> {
                 if (state != State.PREVIEW) return;
                 if (next == null) {
-                    if (++misses >= 2) last = null;
+                    if (++misses >= 3) last = null;
                 } else {
                     misses = 0;
                     last = last != null && last.distance(next) < 0.12 ? last.blend(next, 0.55f) : next;
                 }
                 events.outline(last);
-                main.postDelayed(inspect, 240);
+                main.postDelayed(inspect, 200);
             });
         });
     }

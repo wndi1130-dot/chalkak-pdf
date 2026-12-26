@@ -22,7 +22,7 @@ import java.util.concurrent.*;
 import static com.chalkak.pdf.Ui.*;
 
 public final class ScanActivity extends Activity {
-    enum Screen { STARTING, CAMERA, PERMISSION, REVIEW, CROP, SAVING, DONE, PROBLEM }
+    enum Screen { STARTING, CAMERA, PERMISSION, REVIEW, CROP, TRAY, SAVING, DONE, PROBLEM }
     private static final int CAMERA_PERMISSION = 12;
     private static final ThreadPoolExecutor DOCUMENTS = new ThreadPoolExecutor(0, 1, 20L, TimeUnit.SECONDS,
             new LinkedBlockingQueue<>(), r -> new Thread(r, "document-io"));
@@ -39,7 +39,14 @@ public final class ScanActivity extends Activity {
     private TextView hint;
     private boolean active, retaking, requesting, capturing, busy, stateCaptured;
     private volatile int version;
-    private Shelf shelf;
+    private Shelf shelf, archiveStore;
+    private Library archiveLibrary;
+    private Draft archive = Draft.EMPTY;
+    private final Selection selection = new Selection();
+    private ArchiveGrid archiveGrid;
+    private int editing = -1;
+    private boolean savedFromArchive, returnToArchive;
+    private java.util.ArrayList<String> restoreSelection;
     private Library library;
     private Library.Saved saved;
     private Draft draft = Draft.EMPTY;
@@ -54,6 +61,14 @@ public final class ScanActivity extends Activity {
         ui = new Ui(this);
         shelf = new Shelf(this);
         library = new Library(getContentResolver(), shelf);
+        archiveStore = shelf.archive();
+        archiveLibrary = new Library(getContentResolver(), archiveStore);
+        if (state != null) {
+            returnToArchive = state.getBoolean("tray.open");
+            savedFromArchive = state.getBoolean("tray.export");
+            restoreSelection = state.getStringArrayList("tray.selection");
+            selection.setTapOrder(state.getBoolean("tray.order"));
+        }
         host = new FrameLayout(this);
         host.setBackgroundColor(BG);
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
@@ -76,6 +91,10 @@ public final class ScanActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle out) {
         stateCaptured = true;
+        out.putBoolean("tray.open", screen == Screen.TRAY || editing >= 0 || (screen == Screen.SAVING && savedFromArchive));
+        out.putBoolean("tray.export", savedFromArchive);
+        if (selection.size() > 0) out.putStringArrayList("tray.selection", selection.ids());
+        out.putBoolean("tray.order", selection.tapOrder());
         if (screen == Screen.DONE && saved != null) {
             out.putString("result.uri", saved.uri.toString());
             out.putString("result.name", saved.name);
@@ -86,7 +105,10 @@ public final class ScanActivity extends Activity {
     }
 
     private void acceptResult() {
-        if (screen == Screen.DONE && active && !stateCaptured) DOCUMENTS.execute(library::acknowledge);
+        if (screen == Screen.DONE && active && !stateCaptured) {
+            Library owner = savedFromArchive ? archiveLibrary : library;
+            DOCUMENTS.execute(owner::acknowledge);
+        }
     }
 
     private void restore() {
@@ -94,13 +116,23 @@ public final class ScanActivity extends Activity {
         root.addView(new ProgressBar(this));
         work(() -> {
             Library.Saved prior = library.recover();
-            Draft restored = shelf.read();
-            shelf.prune(restored);
-            return new Restore(restored, prior);
+            Library.Saved collected = archiveLibrary.recover();
+            Draft kept = archiveStore.read();
+            archiveStore.prune(kept);
+            Draft restored = shelf.restoreWorking(kept);
+            return new Restore(restored, kept, prior != null ? prior : collected, prior == null && collected != null);
         }, result -> {
             draft = result.draft;
-            if (result.saved != null) { done(result.saved); return; }
+            archive = result.kept;
+            if (restoreSelection != null) selection.restore(archive, restoreSelection);
+            restoreSelection = null;
+            if (result.saved != null) {
+                savedFromArchive = result.fromTray;
+                done(result.saved);
+                return;
+            }
             if (draft.size() == 0 && saved != null) { done(saved); return; }
+            if (draft.size() == 0 && returnToArchive) { returnToArchive = false; openTray(); return; }
             if (draft.size() == 0) camera(false);
             else {
                 review();
@@ -115,7 +147,14 @@ public final class ScanActivity extends Activity {
     private static final class Restore {
         final Draft draft;
         final Library.Saved saved;
-        Restore(Draft draft, Library.Saved saved) { this.draft = draft; this.saved = saved; }
+        final Draft kept;
+        final boolean fromTray;
+        Restore(Draft draft, Draft kept, Library.Saved saved, boolean fromTray) {
+            this.draft = draft;
+            this.kept = kept;
+            this.saved = saved;
+            this.fromTray = fromTray;
+        }
     }
 
     @Override protected void onResume() {
@@ -136,7 +175,9 @@ public final class ScanActivity extends Activity {
     @Override protected void onDestroy() {
         version++;
         closeFeed();
+        if (archiveGrid != null) archiveGrid.dispose();
         main.removeCallbacksAndMessages(null);
+        if (isFinishing()) DOCUMENTS.execute(PaperFinder::release);
         super.onDestroy();
     }
 
@@ -176,12 +217,14 @@ public final class ScanActivity extends Activity {
             }
         }), MATCH, WRAP);
         if (draft.size() > 0) root.addView(ui.link("검토로 돌아가기", Icon.BACK, this::review));
+        else if (archive.size() > 0) root.addView(ui.link("보관함 " + archive.size() + "장", null, this::openTray));
         ui.space(root, 20);
     }
 
     private void page(Screen next) {
         version++;
         closeFeed();
+        if (archiveGrid != null) { archiveGrid.dispose(); archiveGrid = null; }
         screen = next;
         document = null;
         preview = null;
@@ -212,6 +255,7 @@ public final class ScanActivity extends Activity {
         welcome(Icon.SCAN, title, message);
         root.addView(ui.button("다시 시도", null, true, retry), MATCH, WRAP);
         if (draft.size() > 0) root.addView(ui.link("검토로 돌아가기", Icon.BACK, this::review));
+        else if (archive.size() > 0) root.addView(ui.link("보관함 " + archive.size() + "장", null, this::openTray));
     }
 
     private LinearLayout top() {
@@ -223,6 +267,7 @@ public final class ScanActivity extends Activity {
 
     private void camera(boolean replace) {
         if (busy || capturing) return;
+        if (editing >= 0) return;
         retaking = replace;
         if (!allowed()) {
             permission();
@@ -280,6 +325,15 @@ public final class ScanActivity extends Activity {
         if (draft.size() > 0) {
             TextView review = ui.link("검토로", Icon.BACK, this::review);
             controls.addView(review, new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.START | Gravity.CENTER_VERTICAL));
+        }
+        if (draft.size() == 0) {
+            TextView tray = ui.text(archive.size() == 0 ? "보관함" : "보관함  " + archive.size(), 14, MINT, true);
+            tray.setMinHeight(ui.dp(52));
+            tray.setMinWidth(ui.dp(80));
+            tray.setContentDescription("보관함 " + archive.size() + "장 열기");
+            ui.action(tray, SURFACE, 18, this::openTray);
+            ui.pad(tray, 8, 6);
+            controls.addView(tray, new FrameLayout.LayoutParams(ui.dp(94), WRAP, Gravity.START | Gravity.CENTER_VERTICAL));
         }
         root.addView(controls, MATCH, ui.dp(98));
         connect();
@@ -350,6 +404,7 @@ public final class ScanActivity extends Activity {
         work(() -> shelf.capture(before, replace, jpeg), next -> {
             draft = next;
             retaking = false;
+            undo = null;
             if (replace) {
                 undo = before;
                 undoUntil = SystemClock.elapsedRealtime() + 8000;
@@ -364,10 +419,10 @@ public final class ScanActivity extends Activity {
         page(Screen.REVIEW);
         retaking = false;
         LinearLayout bar = top();
-        bar.addView(ui.icon(Icon.BACK, "검토 나가기", this::exitDraft), ui.dp(48), ui.dp(48));
-        TextView title = ui.text(draft.size() == 1 ? "스캔 확인" : (draft.index + 1) + " / " + draft.size() + "쪽", 18, TEXT, true);
+        bar.addView(ui.icon(Icon.BACK, "검토 나가기", this::back), ui.dp(48), ui.dp(48));
+        TextView title = ui.text(editing >= 0 ? "보관 사진 " + (editing + 1) : draft.size() == 1 ? "스캔 확인" : (draft.index + 1) + " / " + draft.size() + "쪽", 18, TEXT, true);
         bar.addView(title, ui.lp(0, WRAP, 1));
-        bar.addView(ui.link("재촬영", Icon.RETAKE, () -> camera(true)));
+        if (editing < 0) bar.addView(ui.link("재촬영", Icon.RETAKE, () -> camera(true)));
         if (draft.size() > 1) bar.addView(ui.icon(Icon.MORE, "페이지 순서와 삭제", this::pageMenu), ui.dp(48), ui.dp(48));
         document = new DocumentView(this, DocumentView.Use.PREVIEW);
         root.addView(document, ui.lp(MATCH, 0, 1));
@@ -386,8 +441,8 @@ public final class ScanActivity extends Activity {
         } else {
             undo = null;
             if (selected.detected == null && selected.crop.equals(Quad.FULL)) {
-                TextView t = ui.text("테두리를 못 찾아 사진 전체를 표시했어요", 13, WARN, false);
-                ui.pad(t, 0, 4);
+                TextView t = ui.link("테두리를 못 찾았어요 · 직접 맞추기", null, this::crop);
+                t.setTextColor(WARN);
                 root.addView(t, MATCH, WRAP);
             } else if (selected.blurry) {
                 root.addView(ui.text("글자가 흐릴 수 있어요. 확대해 확인하세요", 13, WARN, false));
@@ -403,18 +458,25 @@ public final class ScanActivity extends Activity {
         });
         tone.setContentDescription("색상 변경, 현재 " + selected.tone.title);
         tools.addView(tone, ui.lp(0, WRAP, 1));
+        if (editing < 0 && draft.size() < Draft.LIMIT) tools.addView(ui.tool("장 추가", Icon.ADD, () -> camera(false)), ui.lp(0, WRAP, 1));
         root.addView(tools, MATCH, WRAP);
         ui.space(root, 8);
-        ui.pair(root, ui.button("페이지 추가", Icon.ADD, false, () -> camera(false)),
-                ui.button("PDF 저장", Icon.SAVE, true, this::export));
+        if (editing >= 0) {
+            ui.pair(root, ui.button("한 장 PDF", Icon.SAVE, false, this::export),
+                    ui.button("보관함으로", Icon.CHECK, true, this::openTray));
+        } else {
+            ui.pair(root, ui.button("바로 PDF", Icon.SAVE, false, this::export),
+                    ui.button("보관하고 계속", null, true, this::keep));
+        }
     }
 
     private void render(Page page, DocumentView target, boolean original) {
+        Shelf source = editing >= 0 ? archiveStore : shelf;
         int id = version;
         DOCUMENTS.execute(() -> {
             try {
-                Bitmap b = original ? Imaging.render(shelf.source(page), page.crop(Quad.FULL).tone(Page.Tone.COLOR), 1600)
-                        : Imaging.render(shelf.source(page), page, 1500);
+                Bitmap b = original ? Imaging.render(source.source(page), page.crop(Quad.FULL).tone(Page.Tone.COLOR), 1600)
+                        : Imaging.render(source.source(page), page, 1500);
                 main.post(() -> {
                     if (!current(id)) { b.recycle(); return; }
                     target.show(b, original ? target.outline() : null);
@@ -502,11 +564,157 @@ public final class ScanActivity extends Activity {
 
     void update(Draft next) {
         if (busy || capturing) return;
+        if (editing >= 0) {
+            int index = editing;
+            Draft edited = archive.select(index).replace(next.current());
+            work(() -> { archiveStore.save(edited); return edited; }, kept -> {
+                archive = kept;
+                draft = next;
+                review();
+            }, () -> toast("수정을 저장하지 못했어요. 원본은 보관 중이에요."));
+            return;
+        }
         work(() -> { shelf.save(next); shelf.prune(next); return next; }, savedDraft -> {
             draft = savedDraft;
             undo = null;
             review();
         }, () -> toast("변경을 저장하지 못했어요. 저장공간을 확인해 주세요."));
+    }
+
+    void keep() {
+        if (busy || screen != Screen.REVIEW || draft.size() == 0 || editing >= 0) return;
+        Draft batch = draft;
+        page(Screen.STARTING);
+        root.addView(new ProgressBar(this));
+        ui.space(root, 16);
+        root.addView(ui.text("원본 보관 중", 17, TEXT, true));
+        work(() -> archiveStore.store(batch, shelf), kept -> {
+            archive = kept;
+            undo = null;
+            draft = Draft.EMPTY;
+            selection.clear();
+            camera(false);
+            toast(batch.size() + "장 보관했어요. 왼쪽 보관함에서 모아 볼 수 있어요.");
+        }, () -> {
+            review();
+            toast("보관을 마치지 못했어요. 저장공간을 확인해 주세요.");
+        });
+    }
+
+    void openTray() {
+        if (busy || capturing || (editing < 0 && draft.size() > 0)) return;
+        undo = null;
+        editing = -1;
+        draft = Draft.EMPTY;
+        saved = null;
+        savedFromArchive = false;
+        page(Screen.TRAY);
+        if (archive.size() == 0) {
+            selection.clear();
+            welcome(Icon.SCAN, "보관한 사진이 없어요", "사진을 찍고 ‘보관하고 계속’을 누르면\n여러 장을 모아 PDF로 만들 수 있어요.");
+            root.addView(ui.button("촬영하기", Icon.RETAKE, true, this::again), MATCH, WRAP);
+            return;
+        }
+        new TrayScreen().show();
+    }
+
+    private final class TrayScreen implements ArchiveGrid.Actions {
+        private final TextView all = ui.link("전체 선택", null, this::allOrNone);
+        private final TextView order = ui.link("촬영 순서", null, this::switchOrder);
+        private final TextView guidance = ui.text("", 13, MUTED, false);
+        private final LinearLayout bottom = ui.box(false);
+        private final ImageButton remove = ui.icon(Icon.TRASH, "선택한 사진 삭제", this::confirmRemoval);
+        private final GridView grid = new GridView(ScanActivity.this);
+
+        void show() {
+            LinearLayout bar = top();
+            bar.addView(ui.icon(Icon.BACK, "촬영으로", ScanActivity.this::again), ui.dp(48), ui.dp(48));
+            bar.addView(ui.text("보관함  " + archive.size(), 18, TEXT, true), ui.lp(0, WRAP, 1));
+            bar.addView(remove, ui.dp(48), ui.dp(48));
+            LinearLayout row = ui.box(true);
+            row.addView(all, WRAP, WRAP);
+            row.addView(new Space(ScanActivity.this), ui.lp(0, 1, 1));
+            row.addView(order, WRAP, WRAP);
+            root.addView(row, MATCH, WRAP);
+            grid.setNumColumns(2);
+            grid.setVerticalSpacing(ui.dp(10));
+            grid.setHorizontalSpacing(ui.dp(10));
+            grid.setVerticalScrollBarEnabled(false);
+            grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
+            archiveGrid = new ArchiveGrid(ScanActivity.this, archiveStore, archive, DOCUMENTS, this);
+            grid.setAdapter(archiveGrid);
+            root.addView(grid, ui.lp(MATCH, 0, 1));
+            ui.pad(guidance, 0, 9);
+            root.addView(guidance, MATCH, WRAP);
+            root.addView(bottom, MATCH, WRAP);
+            refresh();
+            grid.setSelection(Math.min(archive.index, archive.size() - 1));
+        }
+
+        @Override public void toggle(Page page) {
+            if (busy || screen != Screen.TRAY) return;
+            if (!selection.toggle(page)) { toast("한 번에 100장까지 선택할 수 있어요."); return; }
+            refresh();
+        }
+
+        @Override public void edit(int index) {
+            if (busy || screen != Screen.TRAY) return;
+            editing = index;
+            archive = archive.select(index);
+            draft = Draft.EMPTY.add(archive.current());
+            review();
+        }
+
+        private void switchOrder() {
+            if (busy) return;
+            selection.setTapOrder(!selection.tapOrder());
+            refresh();
+        }
+
+        private void allOrNone() {
+            if (busy) return;
+            if (selection.size() > 0) selection.clear();
+            else if (archive.size() <= Draft.LIMIT) selection.all(archive);
+            else { toast("원하는 사진을 100장까지 선택해 주세요."); return; }
+            refresh();
+        }
+
+        private void refresh() {
+            int n = selection.size();
+            all.setText(n > 0 ? "선택 해제" : "전체 선택");
+            order.setText(selection.tapOrder() ? "누른 순서 ⇄" : "촬영 순서 ⇄");
+            order.setContentDescription(selection.tapOrder() ? "누른 순서로 저장. 촬영 순서로 바꾸기" : "촬영 순서로 저장. 누른 순서로 바꾸기");
+            remove.setVisibility(n == 0 ? View.INVISIBLE : View.VISIBLE);
+            guidance.setText(n == 0 ? "사진을 누르면 원하는 장만 묶을 수 있어요"
+                    : n + "장 선택 · 사진에 표시된 번호 순서로 저장해요");
+            archiveGrid.refresh(selection);
+            bottom.removeAllViews();
+            String label = n > 0 ? n + "장 PDF 만들기" : archive.size() <= Draft.LIMIT
+                    ? "전체 " + archive.size() + "장 PDF 만들기" : "사진을 선택해 주세요";
+            View exportButton = ui.button(label, Icon.SAVE, true, () -> {
+                Draft chosen = selection.size() == 0 ? archive : selection.chosen(archive);
+                if (chosen.size() > Draft.LIMIT) { toast("한 번에 100장까지 저장할 수 있어요."); return; }
+                exportPages(chosen, true);
+            });
+            bottom.addView(exportButton, MATCH, WRAP);
+        }
+
+        private void confirmRemoval() {
+            if (busy || selection.size() == 0) return;
+            Draft keep = selection.remaining(archive);
+            new AlertDialog.Builder(ScanActivity.this).setTitle("보관함에서 " + selection.size() + "장을 삭제할까요?")
+                    .setMessage("선택한 원본과 편집 내용이 삭제돼요. 이미 저장한 PDF는 남아요.")
+                    .setNegativeButton("취소", null)
+                    .setPositiveButton("삭제", (d, i) -> work(() -> {
+                        archiveStore.save(keep);
+                        archiveStore.prune(keep);
+                        return keep;
+                    }, remaining -> {
+                        archive = remaining;
+                        selection.clear();
+                        openTray();
+                    }, () -> toast("삭제하지 못했어요. 다시 시도해 주세요."))).show();
+        }
     }
 
     private void crop() {
@@ -532,8 +740,15 @@ public final class ScanActivity extends Activity {
 
     void export() {
         if (busy || capturing || draft.size() == 0 || screen != Screen.REVIEW) return;
+        exportPages(draft, editing >= 0);
+    }
+
+    private void exportPages(Draft snapshot, boolean keepOriginals) {
+        if (busy || snapshot.size() == 0 || snapshot.size() > Draft.LIMIT) return;
+        final boolean fromGrid = screen == Screen.TRAY;
+        savedFromArchive = keepOriginals;
+        Library writer = keepOriginals ? archiveLibrary : library;
         page(Screen.SAVING);
-        Draft snapshot = draft;
         int id = version;
         ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(snapshot.size());
@@ -541,22 +756,24 @@ public final class ScanActivity extends Activity {
         root.addView(info, MATCH, WRAP);
         ui.space(root, 18);
         root.addView(progress, MATCH, ui.dp(12));
-        work(() -> library.save(snapshot, step -> main.post(() -> {
+        work(() -> writer.save(snapshot, step -> main.post(() -> {
             if (current(id)) {
                 info.setText("PDF 만드는 중  " + step + " / " + snapshot.size());
                 progress.setProgress(step);
             }
         })), this::done, () -> {
-            review();
+            if (fromGrid) openTray(); else review();
             new AlertDialog.Builder(this).setTitle("PDF를 저장하지 못했어요")
                     .setMessage("스캔은 임시 보관 중이에요. 기기 저장공간과 다운로드 폴더를 확인해 주세요.")
-                    .setNegativeButton("검토로", null)
-                    .setPositiveButton("다시 시도", (d, i) -> export()).show();
+                    .setNegativeButton("돌아가기", null)
+                    .setPositiveButton("다시 시도", (d, i) -> exportPages(snapshot, keepOriginals)).show();
         });
     }
 
     private void done(Library.Saved result) {
         saved = result;
+        editing = -1;
+        selection.clear();
         draft = Draft.EMPTY;
         undo = null;
         page(Screen.DONE);
@@ -594,6 +811,7 @@ public final class ScanActivity extends Activity {
         ui.space(links, 12);
         links.addView(ui.link("이름 변경", Icon.PEN, this::rename));
         card.addView(links);
+        if (savedFromArchive) card.addView(ui.link("원본이 남아 있는 보관함 열기", null, this::openTray));
         ui.pad(card, 6, 18);
         root.addView(card, ui.lp(MATCH, 0, 1));
         ui.pair(root, ui.button("새 스캔", Icon.ADD, false, this::again),
@@ -603,6 +821,8 @@ public final class ScanActivity extends Activity {
     private void again() {
         if (busy) return;
         saved = null;
+        savedFromArchive = false;
+        selection.clear();
         camera(false);
     }
 
@@ -643,7 +863,11 @@ public final class ScanActivity extends Activity {
         if (busy || capturing) return;
         switch (screen) {
             case CROP: review(); break;
-            case REVIEW: exitDraft(); break;
+            case REVIEW: if (editing >= 0) openTray(); else exitDraft(); break;
+            case TRAY:
+                if (selection.size() > 0) { selection.clear(); openTray(); }
+                else again();
+                break;
             case CAMERA:
             case PERMISSION:
             case PROBLEM: if (draft.size() > 0) review(); else finish(); break;

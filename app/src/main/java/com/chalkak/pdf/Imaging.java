@@ -34,12 +34,12 @@ final class Imaging {
         return p;
     }
 
-    static Page analyze(File file, String id) throws IOException {
+    static Page analyze(android.content.Context context, File file, String id) throws IOException {
         Bitmap source = load(file, 560);
         try {
             int w = source.getWidth(), h = source.getHeight();
             int[] rgb = pixels(source);
-            Quad found = Detector.find(w, h, rgb);
+            Quad found = PaperFinder.find(context, w, h, rgb);
             Quad crop = found == null ? Quad.FULL : found;
             return new Page(id, found, crop, 0, Page.Tone.PAPER, PaperTone.blurry(rgb, w, h, crop));
         } finally { source.recycle(); }

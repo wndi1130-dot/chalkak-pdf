@@ -11,7 +11,7 @@ permissions:
 jobs:
   android:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
         with:
@@ -33,3 +33,18 @@ jobs:
           test -x "$ANDROID_HOME/build-tools/36.0.0/aapt2"
       - name: Compile with all warnings as errors, test, sign and verify both APKs
         run: java tools/Build.java all
+      - name: Allow this runner to use hardware virtualization
+        run: |
+          if [[ -c /dev/kvm && ! -w /dev/kvm ]]; then
+            sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          fi
+      - name: Test camera, archive, recovery and PDF export on Android 14
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_5
+          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front none -camera-back imagefile:${{ github.workspace }}/out/camera-fixture.png
+          disable-animations: true
+          script: bash tools/emulator-check.sh

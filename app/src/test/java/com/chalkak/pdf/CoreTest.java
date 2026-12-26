@@ -10,6 +10,8 @@ import static com.chalkak.pdf.JpegPdfTest.check;
 public final class CoreTest {
     public static void main(String[] args) throws Exception {
         geometry();
+        SelectionTest.run();
+        NeuralTest.run();
         DraftTest.run();
         tone();
         JpegPdfTest.run();
