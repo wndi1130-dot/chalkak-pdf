@@ -36,6 +36,7 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
         void outline(Quad q);
         default void guidance(ScanQuality.Advice advice) {}
         void captured(byte[] jpeg);
+        default void recovered(Bitmap frame, int degrees) { frame.recycle(); failed(); }
         void failed();
     }
 
@@ -55,6 +56,9 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
     private CameraCaptureSession session;
     private Surface preview;
     private ImageReader reader;
+    private Bitmap shutterFrame;
+    private int frameRotation, streamLongEdge;
+    private boolean clickPlayed;
     private boolean flashAvailable, torch, continuous;
     private int sensorDegrees, holdingDegrees;
     private int displayTurn = -1;
@@ -89,7 +93,8 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
 
     private void timedOut() {
         android.util.Log.w("ChalkakCamera", "No camera response: " + state);
-        fail();
+        if (state == State.CAPTURING && shutterFrame != null) recoverFrame();
+        else fail();
     }
 
     private void deadline(int milliseconds) {
@@ -140,6 +145,7 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
                 Integer ae = c.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE);
                 focusRegion = singleFocus && af != null && af > 0;
                 exposureRegion = ae != null && ae > 0;
+                streamLongEdge = Math.max(stream.getWidth(), stream.getHeight());
                 bufferRatio = (float) stream.getWidth() / stream.getHeight();
                 naturalRatio = bufferRatio;
                 if (sensorDegrees % 180 != 0) naturalRatio = 1f / naturalRatio;
@@ -332,24 +338,55 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
         return tracker.confirmed(android.os.SystemClock.elapsedRealtime());
     }
 
+    private void saveShutterFrame() {
+        // Only retained in memory during this particular shutter request.
+        int longest = Math.min(1600, streamLongEdge);
+        float ratio = (displayTurn & 1) == 0 ? naturalRatio : 1f / naturalRatio;
+        int width = Math.round(longest*Math.min(1f,ratio));
+        int height = Math.round(longest/Math.max(1f,ratio));
+        frameRotation = (holdingDegrees + 90*Math.max(0,displayTurn))%360;
+        if (width < 240 || height < 240 || !view.isAvailable()) return;
+        try { shutterFrame = view.getBitmap(width, height); }
+        catch (RuntimeException | OutOfMemoryError unavailable) { shutterFrame = null; }
+    }
+
+    private void click() {
+        if (clickPlayed) return;
+        clickPlayed = true;
+        sound.play(MediaActionSound.SHUTTER_CLICK);
+    }
+
+    private void recoverFrame() {
+        if (state != State.CAPTURING) return;
+        if (shutterFrame == null) { fail(); return; }
+        Bitmap image = shutterFrame;
+        shutterFrame = null;
+        int rotation = frameRotation;
+        click();
+        close();
+        events.recovered(image, rotation);
+    }
+
     boolean shoot() {
         if (state != State.PREVIEW || !firstFrame) return false;
         state = State.CAPTURING;
         main.removeCallbacks(inspect);
-        deadline(20000);
+        saveShutterFrame();
+        deadline(shutterFrame == null ? 12000 : 5000);
         try {
             CaptureRequest.Builder b = request(CameraDevice.TEMPLATE_STILL_CAPTURE, reader.getSurface());
             b.set(CaptureRequest.JPEG_ORIENTATION, (sensorDegrees + holdingDegrees) % 360);
             b.set(CaptureRequest.JPEG_QUALITY, (byte) 96);
+            session.stopRepeating();
             session.capture(b.build(), new CameraCaptureSession.CaptureCallback() {
                 @Override public void onCaptureStarted(CameraCaptureSession s, CaptureRequest r, long timestamp, long frame) {
-                    if (state == State.CAPTURING) sound.play(MediaActionSound.SHUTTER_CLICK);
+                    if (state == State.CAPTURING) click();
                 }
                 @Override public void onCaptureFailed(CameraCaptureSession s, CaptureRequest r, CaptureFailure failure) {
                     if (state == State.CAPTURING) {
                         android.util.Log.w("ChalkakCamera", "Still callback reason=" + failure.getReason()
                                 + " exposed=" + failure.wasImageCaptured());
-                        fail();
+                        if (!failure.wasImageCaptured()) recoverFrame();
                     }
                 }
             }, main);
@@ -371,9 +408,10 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
             buffer.get(data);
         } catch (RuntimeException e) {
             android.util.Log.w("ChalkakCamera", "Reader " + e.getClass().getSimpleName());
-            fail();
+            recoverFrame();
             return;
         }
+        if (data.length < 4 || data[0] != -1 || data[1] != -40) { recoverFrame(); return; }
         close();
         events.captured(data);
     }
@@ -391,6 +429,7 @@ final class CameraFeed implements TextureView.SurfaceTextureListener, AutoClosea
         main.removeCallbacks(timeout);
         main.removeCallbacks(inspect);
         main.removeCallbacks(resumeAutomatic);
+        if (shutterFrame != null) { shutterFrame.recycle(); shutterFrame = null; }
         view.setSurfaceTextureListener(null);
         analysis.shutdownNow();
         rotation.disable();

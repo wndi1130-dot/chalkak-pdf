@@ -126,7 +126,12 @@ final class Shelf {
     }
 
     Draft capture(Draft prev, boolean replace, byte[] jpeg, Quad hint) throws IOException {
+        return capture(prev, replace, jpeg, hint, false);
+    }
+
+    Draft capture(Draft prev, boolean replace, byte[] jpeg, Quad hint, boolean recovered) throws IOException {
         Page p = prepare(jpeg, hint);
+        if (recovered) p = new Page(p.id, p.detected, p.crop, p.turns, p.tone, p.blurry, true);
         Draft next = replace ? prev.replace(p) : prev.add(p);
         save(next);
         return next;

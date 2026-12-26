@@ -33,6 +33,31 @@ final class Imaging {
         return p;
     }
 
+    static byte[] encodeRecovery(Bitmap frame, int rotation) throws IOException {
+        Bitmap oriented = frame;
+        try {
+            int min = 255, max = 0;
+            for (int y=1;y<frame.getHeight();y+=Math.max(1,frame.getHeight()/40))
+                for (int x=1;x<frame.getWidth();x+=Math.max(1,frame.getWidth()/40)) {
+                    int level = PaperTone.gray(frame.getPixel(x,y));
+                    min = Math.min(min,level);
+                    max = Math.max(max,level);
+                }
+            if (max-min<6) throw new IOException("No usable exposure");
+            if (rotation != 0) {
+                Matrix matrix = new Matrix();
+                matrix.postRotate(rotation);
+                oriented = Bitmap.createBitmap(frame,0,0,frame.getWidth(),frame.getHeight(),matrix,true);
+            }
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            if (!oriented.compress(Bitmap.CompressFormat.JPEG,96,output)) throw new IOException("Preview encode failure");
+            return output.toByteArray();
+        } finally {
+            if (oriented != frame) oriented.recycle();
+            frame.recycle();
+        }
+    }
+
     static Page analyze(android.content.Context context, File file, String id, Quad hint) throws IOException {
         Bitmap source = load(file, 560);
         try {

@@ -28,6 +28,7 @@ public final class ScanActivity extends Activity {
     private CancellationSignal importSignal;
     private java.util.List<Uri> queuedImport;
     private boolean continuous;
+    private String recoveredPage;
     private ScanQuality.Advice currentHint = ScanQuality.Advice.SEARCH;
     private Draft recentlyRemoved;
     private Runnable retireRemoval;
@@ -448,6 +449,11 @@ public final class ScanActivity extends Activity {
                 capturing = false;
                 accept(jpeg, feed == null ? null : feed.confirmedPreview());
             }
+            @Override public void recovered(Bitmap frame, int rotation) {
+                capturing = false;
+                if (!active || busy || screen != Screen.CAMERA) { frame.recycle(); return; }
+                acceptFrame(() -> Imaging.encodeRecovery(frame, rotation), null, true);
+            }
             @Override public void failed() {
                 problem("카메라를 열 수 없어요", "카메라 사용이 가능한지 확인해 주세요.\n앞서 찍은 페이지는 그대로 있어요.", () -> camera(retaking));
             }
@@ -468,6 +474,10 @@ public final class ScanActivity extends Activity {
     void accept(byte[] jpeg) { accept(jpeg, null); }
 
     private void accept(byte[] jpeg, Quad previewCorners) {
+        acceptFrame(() -> jpeg, previewCorners, false);
+    }
+
+    private void acceptFrame(Job<byte[]> image, Quad previewCorners, boolean recovered) {
         if (busy) return;
         final Draft before = draft;
         final boolean replace = retaking;
@@ -475,8 +485,9 @@ public final class ScanActivity extends Activity {
         root.addView(new ProgressBar(this));
         ui.space(root, 16);
         root.addView(ui.text("문서 보정 중", 16, TEXT, true));
-        work(() -> shelf.capture(before, replace, jpeg, previewCorners), next -> {
+        work(() -> shelf.capture(before, replace, image.run(), previewCorners, recovered), next -> {
             draft = next;
+            recoveredPage = recovered ? draft.current().id : null;
             retaking = false;
             undo = null;
             if (replace) {
@@ -535,7 +546,9 @@ public final class ScanActivity extends Activity {
         if (selected.priorCrop != null) {
             root.addView(ui.text("원본 전체를 저장해요", 13, MUTED, false));
         } else if (selected.needsCheck()) {
-            if (selected.detected == null && selected.crop.equals(Quad.FULL)) {
+            if (selected.id.equals(recoveredPage)) {
+                root.addView(ui.text("촬영 화면으로 복구했어요. 글자를 확대해 확인하세요", 13, WARN, false));
+            } else if (selected.detected == null && selected.crop.equals(Quad.FULL)) {
                 TextView t = ui.link("테두리를 못 찾았어요 · 직접 맞추기", null, this::crop);
                 t.setTextColor(WARN);
                 root.addView(t, MATCH, WRAP);

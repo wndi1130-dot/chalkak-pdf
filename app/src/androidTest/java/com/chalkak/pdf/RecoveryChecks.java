@@ -105,6 +105,22 @@ final class RecoveryChecks {
             try { lib.rename(saved, "a\r\nb"); }
             catch (IOException rejected) { invalidNameRejected = true; }
             if (!invalidNameRejected) problems.add("line break in file name");
+            android.graphics.Bitmap flat = android.graphics.Bitmap.createBitmap(320, 480,
+                    android.graphics.Bitmap.Config.ARGB_8888);
+            boolean rejected = false;
+            try { Imaging.encodeRecovery(flat, 0); }
+            catch (IOException blank) { rejected = true; }
+            check(rejected && flat.isRecycled(), "Black fallback accepted");
+            byte[] input = DeviceChecks.fixture(1);
+            android.graphics.Bitmap still = android.graphics.BitmapFactory.decodeByteArray(input, 0, input.length);
+            byte[] recoveredBytes = Imaging.encodeRecovery(still, 90);
+            android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            android.graphics.BitmapFactory.decodeByteArray(recoveredBytes, 0, recoveredBytes.length, bounds);
+            check(still.isRecycled() && bounds.outWidth == 2000 && bounds.outHeight == 1500, "Recovery orientation");
+            Draft recoveredFrame = shelf.capture(later, false, recoveredBytes, null, true);
+            check(recoveredFrame.size() == 2 && recoveredFrame.current().needsCheck()
+                    && !ScanQuality.canKeep(recoveredFrame.current()), "Recovery did not ask for confirmation");
             test.note("Recovery problems: " + problems);
             check(problems.isEmpty(), problems.toString());
         } finally {

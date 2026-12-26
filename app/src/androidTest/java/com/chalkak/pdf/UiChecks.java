@@ -297,6 +297,8 @@ final class UiChecks {
             awaitImage(ScanActivity.Screen.REVIEW, 1);
             Draft d = ui(() -> (Draft) value("draft"));
             boolean cropped = d.current().detected != null;
+            boolean fallback = ui(() -> value("recoveredPage") != null);
+            if (fallback) check(d.current().needsCheck(), "Recovered image bypassed review");
             check(PaperFinder.ready(), "On-device detection session");
             ui(() -> { activity.export(); return null; });
             await("export", () -> at(ScanActivity.Screen.DONE));
@@ -304,7 +306,20 @@ final class UiChecks {
             try (android.os.ParcelFileDescriptor fd = test.getTargetContext().getContentResolver()
                     .openFileDescriptor(saved.uri, "r"); android.graphics.pdf.PdfRenderer pdf = new android.graphics.pdf.PdfRenderer(fd)) {
                 check(pdf.getPageCount() == 1 && saved.bytes > 1000, "Camera file");
-                test.note("Camera2 to PDF: 1 page, " + saved.bytes + " bytes; preview=" + overlay + ", cropped=" + cropped);
+                try (android.graphics.pdf.PdfRenderer.Page first = pdf.openPage(0)) {
+                    Bitmap proof = Bitmap.createBitmap(first.getWidth(),first.getHeight(),Bitmap.Config.ARGB_8888);
+                    proof.eraseColor(Color.WHITE);
+                    first.render(proof,null,null,android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                    int dark=0, light=0;
+                    for (int color : Imaging.pixels(proof)) {
+                        if (PaperTone.gray(color)<110) dark++;
+                        if (PaperTone.gray(color)>225) light++;
+                    }
+                    proof.recycle();
+                    check(dark > 1200 && light > 10000, "Camera result lost text contrast");
+                }
+                test.note("Camera2 to PDF: 1 page, " + saved.bytes + " bytes; preview=" + overlay
+                        + ", cropped=" + cropped + ", recovered=" + fallback);
             } finally {
                 test.getTargetContext().getContentResolver().delete(saved.uri, null, null);
             }
