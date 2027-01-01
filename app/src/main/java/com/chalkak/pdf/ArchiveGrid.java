@@ -106,8 +106,8 @@ final class ArchiveGrid extends BaseAdapter {
             Page page = getItem(index);
             Integer pos = order.get(page.id);
             boolean selected = pos != null;
-            number.setText((index + 1) + "번");
-            edit.setContentDescription((index + 1) + "번 사진 편집");
+            number.setText(context.getString(R.string.page_number,index+1));
+            edit.setContentDescription(context.getString(R.string.edit_page,index+1));
             check.setVisibility(page.needsCheck() ? View.VISIBLE : View.GONE);
             thumbnail.setContentDescription((index + 1) + "번 사진, " + (selected ? pos + "번째 선택됨" : "선택 안 됨")
                     + (page.needsCheck() ? ", 테두리나 흐림 확인 필요" : ""));

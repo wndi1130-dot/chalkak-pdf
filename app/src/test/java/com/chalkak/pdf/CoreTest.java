@@ -20,6 +20,7 @@ public final class CoreTest {
         tone();
         JpegPdfTest.run();
         ImprovementsTest.run();
+        ScanUpgradeTest.run();
         accuracy();
     }
 

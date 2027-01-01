@@ -36,6 +36,8 @@ public final class DeviceChecks extends Instrumentation {
             if (!evidence.isDirectory() && !evidence.mkdirs()) throw new IOException("No test space");
             if ("core".equals(mode)) core();
             else if ("archive".equals(mode)) ArchiveChecks.run(this);
+            else if ("scan-speed".equals(mode)) ScanPerfChecks.run(this);
+            else if ("preview-speed".equals(mode)) ScanPerfChecks.preview(this);
             else if ("import".equals(mode)) ImportChecks.run(this);
             else if ("capture-pdf".equals(mode)) new UiChecks(this).syntheticCapture();
             else if ("tray-ui".equals(mode)) new UiChecks(this).exerciseTray();
@@ -86,7 +88,7 @@ public final class DeviceChecks extends Instrumentation {
         File[] files = evidence.listFiles();
         if (files == null) return;
         for (File f : files) {
-            if (f.getName().matches("(input|render-[01]|review|pages|crop|done|capture-layout|permission|large)\\.png|fixture\\.pdf"))
+            if (f.getName().matches("(input|render-[01]|review|clean-review|pages|crop|done|capture-layout|permission|large)\\.png|fixture\\.pdf"))
                 check(f.delete(), "remove generated evidence");
         }
     }

@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ImageDecoder;
 import android.graphics.pdf.PdfRenderer;
 import android.net.Uri;
 import android.os.CancellationSignal;
@@ -109,6 +110,27 @@ final class IncomingPages {
                 PdfRenderer renderer = new PdfRenderer(fd)) {
             if (renderer.getPageCount() < 1 || pages.size() + renderer.getPageCount() > Draft.LIMIT)
                 throw new IOException("Invalid page count");
+            ScanJpeg.Part[] scans = ScanJpeg.identify(temp, renderer.getPageCount(), stop::throwIfCanceled);
+            if (scans != null) {
+                try (RandomAccessFile source = new RandomAccessFile(temp, "r")) {
+                    for (ScanJpeg.Part part : scans) {
+                        stop.throwIfCanceled();
+                        byte[] bytes = part.read(source);
+                        // Verify decodability before touching the archive. A failed batch keeps the
+                        // previous archive and its selection just like the normal renderer path.
+                        ImageDecoder.Source image = ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes));
+                        Bitmap check = ImageDecoder.decodeBitmap(image, (decoder, info, src) -> {
+                            decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                            decoder.setTargetSampleSize(8);
+                        });
+                        check.recycle();
+                        stop.throwIfCanceled();
+                        pages.add(scratch.fromPdf(bytes));
+                        progress.page(pages.size());
+                    }
+                }
+                return;
+            }
             for (int page = 0; page < renderer.getPageCount(); page++) {
                 stop.throwIfCanceled();
                 try (PdfRenderer.Page source = renderer.openPage(page)) {

@@ -9,7 +9,11 @@
 
 [한국어](README.md) · [Usage (Korean)](docs/usage.md) · [Building and checks (Korean)](docs/building.md) · [Public dataset results (Korean)](docs/benchmark.md)
 
-When you photograph a printed page with your phone, the page comes out skewed and the desk underneath ends up in the shot too. Chalkak PDF is an Android app that finds the page's four corners, flattens it, evens out the light and colour, and saves it as a PDF. It works offline with no sign-in. You can keep pages in a tray and later bundle just the ones you want into a single file.
+Chalkak PDF is an offline Android scanner. It finds the corners of a printed page, corrects perspective and uneven lighting, and saves one or more pages as a PDF. No sign-in is required.
+
+**Version 1.6.0** adds **서류 정리** (Form cleanup) for tilted table rules and stray strips of background along the page edges. It works on individual pages and selections in the tray. On [1,435 public images and video frames](docs/benchmark.md), automatic crops meeting both quality thresholds rose from 1,257 to 1,281. The app recommended more checks as well, up from 342 to 429.
+
+[Build the app](#getting-started) · [MIT licence](LICENSE) · [Evaluation method and limitations](docs/benchmark.md)
 
 The app's interface and the docs in `docs/` are in Korean. Button names below are given in Korean first, with a translation in brackets.
 
@@ -23,7 +27,7 @@ The app's interface and the docs in `docs/` are in Korean. Button names below ar
 
 ## Getting started
 
-There's no release APK yet, so you'll need to build it yourself. Install JDK 21, Android SDK Platform 36 and Build Tools 36.0.0, and point `ANDROID_HOME` at the SDK. The first build downloads public dependencies, so you need an internet connection and curl. Run this from the project root:
+There's no release APK yet, so you'll need to build it yourself. Install JDK 21, Android SDK Platform 36 and Build Tools 36.0.0, and point `ANDROID_HOME` at the SDK. The first build downloads public dependencies, so you need an internet connection and curl. Run the following command from the project root.
 
 ```sh
 java tools/Build.java all
@@ -34,44 +38,53 @@ The installable app ends up at `out/chalkak-pdf.apk`. On its first run the build
 ## From photo to PDF
 
 1. Line up the page so all four corners are on screen, then press the shutter.
-2. Check the text and edges in the large preview. If something got cut off, move the corners under **테두리** (Border) or tap **원본 전체** (Whole original).
+2. Tap the current colour mode below the preview and choose **서류 정리** (Form cleanup) if needed. Check text and signatures near the edges. Use **테두리** (Border) to adjust the corners or **원본 전체** (Whole original) to compare.
 3. Tap **바로 PDF** (PDF now) and the file is saved to **다운로드 → 찰칵 PDF** (Downloads → Chalkak PDF). To collect several pages, tap **보관하고 계속** (Keep and continue), then pick and bundle them later in **보관함** (Tray).
 
-**가져오기** (Import), at the bottom right of the camera screen, loads existing photos or PDFs. The [usage guide](docs/usage.md) walks through each screen.
+Tap **가져오기** (Import) to open existing photos or PDFs. To clean up several pages, select them in **보관함** (Tray), then choose **서류 정리** (Form cleanup) and **정리본 저장** (Save cleaned copy). The originals and your edits stay in the tray. See the [usage guide](docs/usage.md) for the full workflow.
 
 ## How it works
 
 ```mermaid
 flowchart LR
     A[Photo taken or imported] --> B[Predict four corners]
-    B -->|not found| C[Retry with rotated input]
+    B -->|uncertain| C[Check alternate lighting and orientation]
     B --> D[Flatten perspective]
     C --> D
-    D --> E[Even out light and colour]
+    D --> E[Apply selected corrections]
     E -->|edge uncertain| F[Ask user to check]
     E --> G[Save PDF]
     F --> G
 ```
 
-A [DocAligner LCNet100](https://github.com/DocsaidLab/DocAligner) model bundled with the app predicts where the four corners are. On busy backgrounds or dark covers, a small U²-Net model double-checks the object's outline. If the app still can't find the border, it leaves the whole photo as it is.
+A [DocAligner LCNet100](https://github.com/DocsaidLab/DocAligner) model bundled with the app predicts where the four corners are. On busy backgrounds or dark covers, a small U²-Net model double-checks the object's outline. The scanner checks for a larger outline around small labels and follows visible edges where two sheets overlap. If it cannot confirm a border, it keeps the entire photo.
+
+When automatic analysis takes too long, you can review the initial outline or full photo. Continuous capture pauses for these pages. **테두리 → 다시 찾기** (Border → Find again) runs the full search.
 
 ## What it can't do
 
 - It won't fill in text hidden under a finger or washed out by glare. It can't flatten a curved book page either.
 - There's no OCR, so the PDFs aren't text-searchable.
-- Imported PDFs are processed page by page as images. Text search, links and signatures from the original don't carry over to the new file. The original file is never modified.
+- Imported PDFs lose text search, links and digital signatures in the new file. The original file stays intact. For an unchanged image-only PDF in the app's own format, the app can reuse the original JPEGs after checking the complete file structure and the image format.
 - A white page on a white surface, or glare on a glossy cover, can make it miss the edge. If that happens, try again on a dark, matte surface.
 - The tray only exists inside the app. Export anything important as a PDF before you uninstall the app or clear its data.
 
 ## Results on public datasets
 
+| Same 1,435 samples | 1.5.0 | 1.6.0 |
+| --- | ---: | ---: |
+| Automatic crops passing both thresholds | 1,257 | 1,281 |
+| Whole photos retained because the boundary was uncertain | 32 | 20 |
+| Crops missing over 15% of the sheet | 34 | 27 |
+| Such crops without a review flag | 0 | 0 |
+
 I measured auto-cropping on photos and video frames from [FairScan dataset v2.1](https://github.com/pynicolas/fairscan-dataset/releases/tag/v2.1) and [SmartDoc 2015 Challenge 1 v2.0.0](https://github.com/jchazalon/smartdoc15-ch1-dataset/releases/tag/v2.0.0). I tuned the edge-handling rules while looking at these same samples, so don't read the numbers as accuracy on photos the app has never seen. The criteria, result table, reproduction command and dataset terms are in [Public dataset evaluation](docs/benchmark.md).
 
 ## More
 
-- [Usage](docs/usage.md) (Korean): saving one page, bundling several, importing, common gestures, correction and privacy
-- [Building and checks](docs/building.md) (Korean): build commands, JVM tests, on-device check modes
-- [Public dataset evaluation](docs/benchmark.md) (Korean): criteria and results, references I used for the design
+- [Page editing, batch cleanup and privacy](docs/usage.md) (Korean)
+- [Build commands and on-device checks](docs/building.md) (Korean)
+- [Public datasets, scoring rules and results](docs/benchmark.md) (Korean)
 
 ## License and third-party components
 

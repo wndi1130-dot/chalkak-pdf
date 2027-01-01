@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">찰칵 PDF</string>
+    <string name="page_number">%1$d번</string>
+    <string name="edit_page">%1$d번 사진 편집</string>
+    <string name="import_progress">%1$d장 준비했어요</string>
+    <string name="review_selected">선택 중 확인 필요 %1$d장 보기</string>
+    <string name="review_all">확인 필요 %1$d장 보기</string>
+    <string name="pdf_progress">PDF 만드는 중 %1$d / %2$d</string>
     <color name="ink">#111C24</color>
     <color name="mint">#80F2CF</color>
     <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">

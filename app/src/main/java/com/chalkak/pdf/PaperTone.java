@@ -10,12 +10,44 @@ final class PaperTone {
     private final boolean[] hasPaper;
     /** Fixed point reciprocals, prepared once: the pixel loop divides by nothing. */
     private final int[] invWhite, invR, invG, invB;
-    private boolean prepared;
+    private final boolean transparentMargins;
+    private boolean prepared, mostlyPaper;
+    private final int[] leftCol, rightCol, fractions;
+    private int[] hWhite, hRed, hGreen, hBlue;
+    private static final int[] PAPER_CURVE = response(false), CLEAN_CURVE = response(true);
+
+    // A monotone shoulder suppresses sensor noise on white paper. Keep pale pencil marks distinct.
+    private static int[] response(boolean clean) {
+        int[] x = {0, 48, 124, 184, 218, 232, 241, 249, 255};
+        int[] y = clean ? new int[]{0, 33, 101, 170, 214, 234, 246, 255, 255}
+                : new int[]{0, 43, 115, 178, 216, 233, 244, 253, 255};
+        int[] curve = new int[256];
+        for (int k = 1; k < x.length; k++) {
+            int span = x[k] - x[k-1];
+            for (int i = x[k-1]; i <= x[k]; i++)
+                curve[i] = y[k-1] + ((i-x[k-1])*(y[k]-y[k-1]) + span/2) / span;
+        }
+        return curve;
+    }
 
     PaperTone(int width, int height) {
+        this(width,height,false);
+    }
+
+    PaperTone(int width, int height, boolean transparentMargins) {
+        this.transparentMargins = transparentMargins;
         step = Math.max(24, Math.min(width, height) / 26);
         cols = (width + step - 1) / step;
         rows = (height + step - 1) / step;
+        leftCol = new int[width];
+        rightCol = new int[width];
+        fractions = new int[width];
+        for (int x = 0; x < width; x++) {
+            int fx = Math.max(0, x*256/step - 128);
+            leftCol[x] = Math.min(cols - 1, fx >> 8);
+            rightCol[x] = Math.min(cols - 1, leftCol[x] + 1);
+            fractions[x] = fx & 255;
+        }
         int tiles = cols * rows;
         white = new int[tiles];
         rWhite = new int[tiles];
@@ -37,18 +69,30 @@ final class PaperTone {
         for (int tx = 0; tx < cols; tx++) {
             Arrays.fill(histogram, 0);
             int end = Math.min(width, (tx + 1) * step);
+            int samples = 0;
             for (int y = 0; y < length; y += 2)
-                for (int x = tx * step; x < end; x += 2)
-                    histogram[gray(pixels[y * width + x])]++;
-            int remaining = ((end - tx * step + 1) / 2) * ((length + 1) / 2) * 14 / 100;
+                for (int x = tx * step; x < end; x += 2) {
+                    int color = pixels[y * width + x];
+                    if (transparentMargins && (color >>> 24) != 255) continue;
+                    histogram[gray(color)]++;
+                    samples++;
+                }
+            int remaining = samples * 14 / 100;
             int level = 255;
             while (level > 0 && (remaining -= histogram[level]) >= 0) level--;
             int tile = top / step * cols + tx;
+            if (samples == 0) {
+                white[tile] = 255;
+                rWhite[tile] = gWhite[tile] = bWhite[tile] = 256;
+                hasPaper[tile] = false;
+                continue;
+            }
             white[tile] = Math.max(94, level);
             int red = 0, green = 0, blue = 0, total = 0, bright = 0, neutral = 0;
             for (int y = 0; y < length; y += 2) {
                 for (int x = tx * step; x < end; x += 2) {
                     int p = pixels[y*width+x], light = gray(p);
+                    if (transparentMargins && (p >>> 24) != 255) continue;
                     if (light < level - 6) continue;
                     bright++;
                     int rr = (p >> 16) & 255, gg = (p >> 8) & 255, bb = p & 255;
@@ -123,6 +167,8 @@ final class PaperTone {
         int medianB = median(paperB, paperCount);
         // A filled tile never claims brighter paper than the page's own paper reference.
         int reference = paperCount == 0 ? 255 : Math.max(medianWhite, percentile(paperWhite, paperCount, 75));
+
+        mostlyPaper = paperCount * 2 >= tiles && reference >= 140;
 
         // Only replace non-paper tiles when the page itself has bright paper. Uniformly dim pages
         // keep their measured tile white points instead of collapsing toward black.
@@ -229,25 +275,21 @@ final class PaperTone {
         if (tone == Page.Tone.COLOR) return;
         if (!prepared) prepare();
         if (length <= 0 || width <= 0) return;
-        int[] columnLow = new int[width], columnHigh = new int[width];
-        int[] columnWeight = new int[width], columnKeep = new int[width];
-        for (int x = 0; x < width; x++) {
-            int fx = Math.max(0, x * 256 / step - 128);
-            int l = Math.min(cols - 1, fx >> 8);
-            columnLow[x] = l;
-            columnHigh[x] = Math.min(cols - 1, l + 1);
-            columnWeight[x] = fx & 255;
-            columnKeep[x] = 256 - (fx & 255);
-        }
+        int[] curve = tone == Page.Tone.CLEAN ? CLEAN_CURVE : PAPER_CURVE;
         // A strip covers at most three tile rows, so every horizontal blend is computed just once.
         int firstRow = tileRow(top), lastRow = tileRow(top + length - 1);
         int rowCount = Math.min(rows - 1, lastRow + 1) - firstRow + 1;
-        int[] hWhite = new int[rowCount * width], hRed = new int[rowCount * width];
-        int[] hGreen = new int[rowCount * width], hBlue = new int[rowCount * width];
+        int capacity = rowCount * width;
+        if (hWhite == null || hWhite.length < capacity) {
+            hWhite = new int[capacity];
+            hRed = new int[capacity];
+            hGreen = new int[capacity];
+            hBlue = new int[capacity];
+        }
         for (int r = 0; r < rowCount; r++) {
             int base = (firstRow + r) * cols, out = r * width;
             for (int x = 0; x < width; x++) {
-                int l = columnLow[x], rr = columnHigh[x], dx = columnWeight[x], keep = columnKeep[x];
+                int l = leftCol[x], rr = rightCol[x], dx = fractions[x], keep = 256 - dx;
                 hWhite[out + x] = (invWhite[base + l] * keep + invWhite[base + rr] * dx + 128) >> 8;
                 hRed[out + x] = (invR[base + l] * keep + invR[base + rr] * dx + 128) >> 8;
                 hGreen[out + x] = (invG[base + l] * keep + invG[base + rr] * dx + 128) >> 8;
@@ -262,6 +304,10 @@ final class PaperTone {
             for (int x = 0; x < width; x++) {
                 int levelInv = (hWhite[low + x] * rowKeep + hWhite[high + x] * dy + 128) >> 8;
                 int i = y * width + x, color = pixels[i];
+                if (transparentMargins && (color >>> 24) == 0) {
+                    pixels[i] = 0xffffffff;
+                    continue;
+                }
                 int red = clamp((((color >> 16) & 255)
                         * ((hRed[low + x] * rowKeep + hRed[high + x] * dy + 128) >> 8) + 16384) >> 15);
                 int green = clamp((((color >> 8) & 255)
@@ -273,11 +319,29 @@ final class PaperTone {
                 if (tone == Page.Tone.MONO) {
                     int v = clamp((target - 158) * 3 / 2 + 158);
                     pixels[i] = 0xff000000 | (v * 0x10101);
-                } else if (light <= 0 || target == light) {
-                    pixels[i] = 0xff000000 | (red << 16) | (green << 8) | blue;
-                } else {
-                    pixels[i] = scale(red, green, blue, light, target);
+                    continue;
                 }
+                int spread = Math.max(red, Math.max(green, blue)) - Math.min(red, Math.min(green, blue));
+                if (mostlyPaper && spread < 32) {
+                    int neutral = Math.min(20, 32 - spread);
+                    target += (curve[target] - target) * neutral / 20;
+                    if (tone == Page.Tone.CLEAN && target >= 253 && spread <= 9) {
+                        pixels[i] = 0xffffffff;
+                        continue;
+                    }
+                }
+                int adjusted = light <= 0 || target == light ? 0xff000000 | (red << 16) | (green << 8) | blue
+                        : scale(red, green, blue, light, target);
+                int alpha = color >>> 24;
+                if (transparentMargins && alpha < 255) {
+                    int value = 0xff000000;
+                    for (int shift = 0; shift < 24; shift += 8) {
+                        int channel = (adjusted >> shift) & 255;
+                        value |= (255 - ((255-channel)*alpha + 127)/255) << shift;
+                    }
+                    adjusted = value;
+                }
+                pixels[i] = adjusted;
             }
         }
     }

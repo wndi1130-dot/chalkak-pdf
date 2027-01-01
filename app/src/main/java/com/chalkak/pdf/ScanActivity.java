@@ -514,6 +514,11 @@ public final class ScanActivity extends Activity {
     private void review() {
         if (busy || capturing) return;
         if (draft.size() == 0) { camera(false); return; }
+        // Reordering retains the exact immutable Page. An edit or a different selection
+        // creates a different page, so it must get a fresh render.
+        DocumentView retained = screen == Screen.REVIEW && document != null && document.loaded()
+                && document.getTag() == draft.current() ? document : null;
+        if (retained != null) root.removeView(retained);
         page(Screen.REVIEW);
         retaking = false;
         LinearLayout bar = top();
@@ -536,9 +541,10 @@ public final class ScanActivity extends Activity {
         }
         if (editing < 0) bar.addView(ui.icon(Icon.RETAKE, "재촬영", () -> camera(true)), ui.dp(48), ui.dp(48));
         if (draft.size() > 1) bar.addView(ui.icon(Icon.MORE, "페이지 순서와 삭제", this::pageMenu), ui.dp(48), ui.dp(48));
-        document = new DocumentView(this, DocumentView.Use.PREVIEW);
+        document = retained != null ? retained : new DocumentView(this, DocumentView.Use.PREVIEW);
+        document.setTag(selected);
         root.addView(document, ui.lp(MATCH, 0, 1));
-        render(selected, document, false);
+        if (retained == null) render(selected, document, false);
         if (draft.size() > 1) thumbnails();
         if (undo != null && SystemClock.elapsedRealtime() < undoUntil) {
             TextView revert = ui.link("이전 사진 되돌리기", Icon.BACK, () -> {
@@ -551,12 +557,13 @@ public final class ScanActivity extends Activity {
             }, Math.max(0, undoUntil - SystemClock.elapsedRealtime()));
         } else undo = null;
         if (selected.priorCrop != null) {
-            root.addView(ui.text("원본 전체를 저장해요", 13, MUTED, false));
+            root.addView(ui.text(selected.tone == Page.Tone.COLOR ? "원본 전체를 저장해요"
+                    : "원본 전체에 " + selected.tone.title + " 보정을 적용해요", 13, MUTED, false));
         } else if (selected.needsCheck()) {
             if (selected.id.equals(recoveredPage)) {
                 root.addView(ui.text("촬영 화면으로 복구했어요. 글자를 확대해 확인하세요", 13, WARN, false));
             } else if (selected.detected == null && selected.crop.equals(Quad.FULL)) {
-                TextView t = ui.link("테두리를 못 찾았어요 · 직접 맞추기", null, this::crop);
+                TextView t = ui.link("원본 전체를 남겼어요 · 테두리 찾기", null, this::crop);
                 t.setTextColor(WARN);
                 root.addView(t, MATCH, WRAP);
             } else if (selected.review) {
@@ -567,15 +574,14 @@ public final class ScanActivity extends Activity {
                 root.addView(ui.text("글자가 흐릴 수 있어요. 확대해 확인하세요", 13, WARN, false));
             }
         }
+        if (selected.tone == Page.Tone.CLEAN && selected.priorCrop == null && !selected.needsCheck())
+            root.addView(ui.text("가장자리 글자와 서명을 확인해 주세요", 13, MUTED, false));
         LinearLayout tools = ui.box(true);
         tools.addView(ui.tool("테두리", Icon.CROP, this::crop), ui.lp(0, WRAP, 1));
         tools.addView(ui.tool("회전", Icon.ROTATE, () -> update(draft.replace(draft.current().rotate()))), ui.lp(0, WRAP, 1));
-        TextView tone = ui.tool(selected.tone.title, Icon.TONE, () -> {
-            Page current = draft.current();
-            Page.Tone[] options = Page.Tone.values();
-            update(draft.replace(current.tone(options[(current.tone.ordinal() + 1) % options.length])));
-        });
-        tone.setContentDescription("색상 변경, 현재 " + selected.tone.title);
+        TextView tone = ui.tool(selected.tone.title, Icon.TONE, this::chooseTone);
+        tone.setContentDescription("색상과 서류 정리 선택, 현재 " + selected.tone.title);
+        tone.setTooltipText("글자 대비, 기울기와 바깥 테두리 보정");
         tools.addView(tone, ui.lp(0, WRAP, 1));
         if (editing < 0 && draft.size() < Draft.LIMIT) tools.addView(ui.tool("장 추가", Icon.ADD, () -> camera(false)), ui.lp(0, WRAP, 1));
         if (compact) {
@@ -601,6 +607,22 @@ public final class ScanActivity extends Activity {
             ui.pair(root, ui.button("바로 PDF", Icon.SAVE, false, this::export),
                     ui.button("보관하고 계속", null, true, this::keep));
         }
+    }
+
+    private void chooseTone() {
+        if (screen != Screen.REVIEW || busy || draft.size() == 0) return;
+        Page selected = draft.current();
+        int id = version;
+        Page.Tone[] modes = {Page.Tone.PAPER, Page.Tone.CLEAN, Page.Tone.COLOR, Page.Tone.MONO};
+        String[] labels = {"문서 · 밝기와 글자 대비 보정", "서류 정리 · 기울기와 바깥 띠 보정", "원본색", "흑백"};
+        int selectedIndex = java.util.Arrays.asList(modes).indexOf(selected.tone);
+        new AlertDialog.Builder(this).setTitle("보정 방식")
+                .setSingleChoiceItems(labels, selectedIndex, (dialog, which) -> {
+                    dialog.dismiss();
+                    if (!current(id) || busy || draft.size() == 0 || draft.current() != selected) return;
+                    if (modes[which] != selected.tone) update(draft.replace(selected.tone(modes[which])));
+                })
+                .setNegativeButton("취소", null).show();
     }
 
     private void wholeOrPrevious() {
@@ -640,6 +662,7 @@ public final class ScanActivity extends Activity {
         Shelf source = editing >= 0 ? archiveStore : shelf;
         int id = version;
         DOCUMENTS.execute(() -> {
+            if (id != version) return;
             try {
                 Bitmap b;
                 if (original) {
@@ -830,7 +853,7 @@ public final class ScanActivity extends Activity {
         root.addView(info);
         root.addView(ui.link("가져오기 취소", null, signal::cancel));
         IncomingPages importer = new IncomingPages(getApplicationContext(), signal, count -> main.post(() -> {
-            if (current(id)) info.setText(count + "장 준비했어요");
+            if (current(id)) info.setText(getString(R.string.import_progress,count));
         }));
         Runnable deadline = signal::cancel;
         main.postDelayed(deadline, 300000);
@@ -843,7 +866,7 @@ public final class ScanActivity extends Activity {
             selection.setTapOrder(false);
             for (int i = first; i < archive.size(); i++) selection.toggle(archive.pages.get(i));
             openTray();
-            toast(result.hasPdf ? result.added + "장 가져왔어요. PDF도 편집 → 테두리에서 다시 맞출 수 있어요."
+            toast(result.hasPdf ? result.added + "장 가져왔어요. 편집 → 원본색에서 서류 정리를 선택할 수 있어요."
                     : result.added + "장 가져왔어요. 선택한 사진을 확인해 주세요.");
         }, () -> {
             main.removeCallbacks(deadline);
@@ -936,6 +959,10 @@ public final class ScanActivity extends Activity {
             LinearLayout bar = top();
             bar.addView(ui.icon(Icon.BACK, "촬영으로", ScanActivity.this::again), ui.dp(48), ui.dp(48));
             bar.addView(ui.text("보관함  " + archive.size(), 18, TEXT, true), ui.lp(0, WRAP, 1));
+            android.content.res.Configuration config = getResources().getConfiguration();
+            if (config.screenWidthDp >= 360 && config.fontScale <= 1.2f)
+                bar.addView(ui.link("서류 정리", null, this::cleanCopy), WRAP, WRAP);
+            else bar.addView(ui.icon(Icon.TONE, "서류 정리 PDF 만들기", this::cleanCopy), ui.dp(48), ui.dp(48));
             bar.addView(remove, ui.dp(48), ui.dp(48));
             LinearLayout row = ui.box(true);
             row.addView(all, WRAP, WRAP);
@@ -991,7 +1018,7 @@ public final class ScanActivity extends Activity {
             int n = selection.size();
             int flagged = outputSelection().checksNeeded();
             flags.setVisibility(flagged > 0 ? View.VISIBLE : View.GONE);
-            flags.setText((n > 0 ? "선택 중 " : "") + "확인 필요 " + flagged + "장 보기");
+            flags.setText(getString(n > 0 ? R.string.review_selected : R.string.review_all, flagged));
             all.setText(n > 0 ? "선택 해제" : "전체 선택");
             order.setText(selection.tapOrder() ? "누른 순서 ⇄" : "촬영 순서 ⇄");
             order.setContentDescription(selection.tapOrder() ? "누른 순서로 저장. 촬영 순서로 바꾸기" : "촬영 순서로 저장. 누른 순서로 바꾸기");
@@ -1017,6 +1044,30 @@ public final class ScanActivity extends Activity {
                         .setPositiveButton("한 장씩 확인", (d, i) -> checkNext()).show();
             });
             bottom.addView(exportButton, MATCH, WRAP);
+        }
+
+        private void cleanCopy() {
+            if (screen != Screen.TRAY || busy) return;
+            Draft chosen = outputSelection();
+            if (chosen.size() == 0 || chosen.size() > Draft.LIMIT) {
+                toast("정리할 사진을 100장까지 선택해 주세요.");
+                return;
+            }
+            int id = version;
+            int flagged = chosen.checksNeeded();
+            String title = (selection.size() == 0 ? "전체 " : "선택한 ") + chosen.size() + "장 서류 정리";
+            String alert = flagged > 0 ? "확인이 필요한 사진이 " + flagged + "장 있어요.\n\n" : "";
+            AlertDialog.Builder dialog = new AlertDialog.Builder(ScanActivity.this).setTitle(title)
+                    .setMessage(alert + "기울기와 종이 밖의 띠를 보정해 새 PDF를 만들어요. 보관함 원본과 편집은 그대로예요."
+                            + "\n\n가장자리에 글자나 서명이 있다면 편집에서 먼저 확인해 주세요.")
+                    .setNegativeButton("취소", null)
+                    .setPositiveButton("정리본 저장", (d,i) -> {
+                        if (current(id) && screen == Screen.TRAY && !busy) exportPages(chosen.cleanCopy(), true);
+                    });
+            if (flagged > 0) dialog.setNeutralButton("한 장씩 확인", (d,i) -> {
+                if (current(id) && screen == Screen.TRAY && !busy) checkNext();
+            });
+            dialog.show();
         }
 
         private void confirmRemoval() {
@@ -1087,7 +1138,7 @@ public final class ScanActivity extends Activity {
         root.addView(progress, MATCH, ui.dp(12));
         work(() -> writer.save(snapshot, step -> main.post(() -> {
             if (current(id)) {
-                info.setText("PDF 만드는 중  " + step + " / " + snapshot.size());
+                info.setText(getString(R.string.pdf_progress,step,snapshot.size()));
                 progress.setProgress(step);
             }
         })), this::done, () -> {

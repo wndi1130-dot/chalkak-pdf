@@ -39,6 +39,14 @@ final class Draft {
         return key.toString();
     }
 
+    // Export-only view. Page ids, order, manual crops, turns and the stored archive stay intact.
+    Draft cleanCopy() {
+        if (size() > LIMIT) throw new IllegalArgumentException("Too many pages to export");
+        List<Page> copy = new ArrayList<>(pages.size());
+        for (Page page : pages) copy.add(page.tone(Page.Tone.CLEAN));
+        return new Draft(copy, index);
+    }
+
     int size() { return pages.size(); }
     Page current() { return pages.get(index); }
     Draft select(int i) { return new Draft(pages, i); }

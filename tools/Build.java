@@ -16,7 +16,7 @@ class Build {
     static final boolean WIN = File.separatorChar == '\\';
     static final String EXE = WIN ? ".exe" : "";
     static final Path BIN = Path.of(System.getProperty("java.home"), "bin");
-    static final List<String> CORE = List.of("Draft", "Selection", "Quad", "Detector", "OutlineModel", "Page", "PageResolution", "PaperTone", "Lighting", "ScanQuality", "OutlineTracker", "PageBoundary", "PageMask", "ForegroundSession", "PaperCorners", "CornerSession", "JpegPdf");
+    static final List<String> CORE = List.of("Draft", "Selection", "Quad", "Detector", "OutlineModel", "Page", "PageResolution", "PaperTone", "Lighting", "ScanQuality", "OutlineTracker", "PageBoundary", "PageMask", "ForegroundSession", "PaperCorners", "CornerSession", "JpegPdf", "ScanJpeg", "MarginModel", "FormGeometry", "OuterEdges", "InferenceRun", "PreviewMatch");
     static final Path KEYS = Path.of(".local", "signing");
     static final Path CACHE = Path.of(".local", "dependencies");
     static final String MODEL_BASE = "https://huggingface.co/kittypdf/DocAligner-ONNX/";

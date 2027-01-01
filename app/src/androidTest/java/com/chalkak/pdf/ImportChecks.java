@@ -42,6 +42,32 @@ final class ImportChecks {
             check(Quad.FULL.equals(saved.pages.get(1).crop) && Quad.FULL.equals(saved.pages.get(2).crop)
                     && saved.pages.get(1).tone == Page.Tone.COLOR, "PDF was trimmed or recolored");
             String revision = saved.revision();
+            Page first = saved.pages.get(1), second = saved.pages.get(2);
+            check(java.util.Arrays.equals(photo, java.nio.file.Files.readAllBytes(archive.source(first).toPath())),
+                    "Reimport recompressed the JPEG");
+            ByteArrayOutputStream exact = new ByteArrayOutputStream();
+            JpegPdf again = new JpegPdf(exact,2);
+            Imaging.append(again, archive.source(first), first);
+            Imaging.append(again, archive.source(second), second);
+            again.finish();
+            check(java.util.Arrays.equals(exact.toByteArray(), doc), "Round trip changed canonical scans");
+            Draft clean = new Draft(java.util.Arrays.asList(second,first),0).cleanCopy();
+            Page ready = clean.current().rotate();
+            android.graphics.Bitmap preview = Imaging.render(archive.source(ready), ready, 960);
+            try {
+                check(preview.getWidth() > preview.getHeight() && preview.getWidth() <= 960,
+                        "Cleanup ignored rotation");
+                int dark = 0;
+                for (int pixel : Imaging.pixels(preview)) if (PaperTone.gray(pixel) < 125) dark++;
+                check(dark > 300, "Blank clean preview");
+            } finally { preview.recycle(); }
+            ByteArrayOutputStream cleaned = new ByteArrayOutputStream();
+            JpegPdf processed = new JpegPdf(cleaned,2);
+            for (Page page : clean.pages) Imaging.append(processed, archive.source(page), page);
+            processed.finish();
+            check(cleaned.size() > 10000 && !java.util.Arrays.equals(cleaned.toByteArray(),doc)
+                    && archive.read().revision().equals(revision), "Clean export mutated archive or skipped render");
+            test.note("Lossless JPEG/PDF round trip and independent cleanup copy, original archive intact");
             sources.clear();
             sources.add(picture);
             sources.add(() -> new ByteArrayInputStream(new byte[]{0, 5}));

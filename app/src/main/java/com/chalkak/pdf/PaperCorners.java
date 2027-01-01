@@ -49,7 +49,9 @@ final class PaperCorners {
             total += confidence;
             weakest = Math.min(weakest, confidence);
         }
-        if (!Quad.valid(xy) || Quad.area(xy) < 0.065 || total < 2.48) return null;
+        if (!Quad.valid(xy) || total < 2.48) return null;
+        double area = Quad.area(xy);
+        if (area < .020 || (area < .065 && (weakest < .56 || total < 2.67))) return null;
         return new PaperCorners(new Quad(xy), weakest, total / 4.0);
     }
 

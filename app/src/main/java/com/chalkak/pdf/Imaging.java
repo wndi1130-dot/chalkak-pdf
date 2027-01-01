@@ -7,6 +7,7 @@ import android.graphics.ColorSpace;
 import android.graphics.ImageDecoder;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.util.Size;
 
 import java.io.ByteArrayOutputStream;
@@ -67,11 +68,11 @@ final class Imaging {
             Quad found = recovered ? Detector.verifySameFrame(w,h,rgb,result.outline,hint)
                     : Detector.verifyPreview(w, h, rgb, result.outline, hint);
             if (recovered && found == null) found = Detector.recoveryGuide(w,h,rgb,hint);
-            if (recovered && found == null && w >= 64 && h >= 64) {
+            if (recovered && found == null && !result.limited && w >= 64 && h >= 64) {
                 int longEdge = Math.max(w,h);
                 int rw = Math.round(w*256f/longEdge), rh = Math.round(h*256f/longEdge);
                 int[] smaller = Lighting.preview(rgb,w,h,rw,rh);
-                Quad retry = PaperFinder.find(context,rw,rh,smaller,true);
+                Quad retry = PaperFinder.scan(context,rw,rh,smaller).outline;
                 found = Detector.verifySameFrame(w,h,rgb,null,retry);
             }
             Quad crop = found == null ? Quad.FULL : found;
@@ -103,6 +104,25 @@ final class Imaging {
     }
 
     static Bitmap render(File file, Page page, int maxSide) throws IOException {
+        FormGeometry.Plan plan = null;
+        if (page.tone == Page.Tone.CLEAN) {
+            // Always use the same evidence for the thumbnail, review and export. Drawing the
+            // original through one composite transform avoids another pass over the letter edges.
+            Bitmap probe = warp(file, page, FormGeometry.SIDE, null);
+            try { plan = FormGeometry.analyze(pixels(probe), probe.getWidth(), probe.getHeight()); }
+            finally { probe.recycle(); }
+        }
+        Bitmap result = warp(file, page, maxSide, plan);
+        try {
+            if (page.tone != Page.Tone.COLOR) adjust(result, page.tone);
+            return result;
+        } catch (RuntimeException | Error failure) {
+            result.recycle();
+            throw failure;
+        }
+    }
+
+    private static Bitmap warp(File file, Page page, int maxSide, FormGeometry.Plan plan) throws IOException {
         Bitmap source = load(file, maxSide);
         try {
             int sw = source.getWidth(), sh = source.getHeight();
@@ -120,22 +140,43 @@ final class Imaging {
             h = target[1];
             if ((page.turns & 1) != 0) { int t = w; w = h; h = t; }
             float[] box = {0, 0, w, 0, w, h, 0, h}, dst = new float[8];
+            Path clip = null;
+            if (plan != null) {
+                for (int i = 0; i < 8; i++) box[i] = plan.corners[i] * ((i & 1) == 0 ? w : h);
+                if (plan.hasBorder()) {
+                    Matrix toCanvas = new Matrix();
+                    if (!toCanvas.setPolyToPoly(Quad.FULL.coordinates(), 0, box, 0, 4))
+                        throw new IOException("Could not map page margin");
+                    float[] region = plan.outline();
+                    toCanvas.mapPoints(region);
+                    clip = new Path();
+                    clip.moveTo(region[0], region[1]);
+                    for (int i = 2; i < region.length; i += 2) clip.lineTo(region[i], region[i+1]);
+                    clip.close();
+                }
+            }
             for (int i = 0; i < 8; i++) dst[i] = box[(i + page.turns * 2) % 8];
             Matrix warp = new Matrix();
             if (!warp.setPolyToPoly(src, 0, dst, 0, 4)) throw new IOException("Invalid page outline");
             Bitmap result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-            Canvas canvas = new Canvas(result);
-            canvas.drawColor(Color.WHITE);
-            canvas.drawBitmap(source, warp, new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG));
-            source.recycle();
-            if (page.tone != Page.Tone.COLOR) adjust(result, page.tone);
-            return result;
+            try {
+                Canvas canvas = new Canvas(result);
+                // Preserve coverage during white-point sampling. A synthetic white border
+                // must not make the real paper look grey. PaperTone flattens it after correction.
+                if (plan == null) canvas.drawColor(Color.WHITE);
+                if (clip != null) canvas.clipPath(clip);
+                canvas.drawBitmap(source, warp, new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG));
+                return result;
+            } catch (RuntimeException | Error failure) {
+                result.recycle();
+                throw failure;
+            }
         } finally { if (!source.isRecycled()) source.recycle(); }
     }
 
     private static void adjust(Bitmap bitmap, Page.Tone tone) {
         int w = bitmap.getWidth(), h = bitmap.getHeight();
-        PaperTone filter = new PaperTone(w, h);
+        PaperTone filter = new PaperTone(w, h, tone == Page.Tone.CLEAN);
         int step = filter.stripHeight();
         int[] strip = new int[w * Math.min(step, h)];
         for (int y = 0; y < h; y += step) {
@@ -152,6 +193,7 @@ final class Imaging {
     }
 
     static void append(JpegPdf pdf, File file, Page page) throws IOException {
+        if (ScanJpeg.appendOriginal(pdf, file, page)) return;
         Bitmap bitmap = null;
         try { bitmap = render(file, page, PageResolution.EXPORT); }
         catch (OutOfMemoryError memoryPressure) { bitmap = render(file, page, 1920); }

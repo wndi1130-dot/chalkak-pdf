@@ -7,6 +7,8 @@ import java.io.*;
 
 /** Process-wide, lazily opened on a worker. An unavailable neural runtime leaves the edge detector usable. */
 final class PaperFinder {
+    // The viewfinder must yield to the shutter. A slow inference never blocks manual review.
+    private static final long AUTOMATIC_MILLIS = 2800;
     /** A transient allocation failure must not disable the model for the rest of the session. */
     private static final long RETRY_NANOS = 60_000_000_000L;
     private static CornerSession model;
@@ -16,8 +18,13 @@ final class PaperFinder {
 
     static final class Finding {
         final Quad outline;
-        final boolean review;
-        Finding(Quad outline, boolean review) { this.outline = outline; this.review = review; }
+        final boolean review, limited;
+        Finding(Quad outline, boolean review) { this(outline,review,false); }
+        Finding(Quad outline, boolean review, boolean limited) {
+            this.outline = outline;
+            this.review = review;
+            this.limited = limited;
+        }
     }
 
     private PaperFinder() {}
@@ -69,44 +76,57 @@ final class PaperFinder {
         return foreground;
     }
 
-    static Quad preview(Context context, int w, int h, int[] colors, boolean afterMiss) {
-        return evaluate(context,w,h,colors,false,true,afterMiss).outline;
+    static Quad preview(Context context, int w, int h, int[] colors, boolean afterMiss, InferenceRun run) {
+        if (run.stopped() || !Detector.supported(w,h,colors)) return null;
+        PageBoundary votes = new PageBoundary(w,h,colors,true);
+        return evaluate(context,w,h,colors,false,true,afterMiss,votes,run).outline;
     }
 
     static Finding scan(Context context, int w, int h, int[] colors) {
-        return evaluate(context, w, h, colors, false, false, false);
+        if (!Detector.supported(w,h,colors)) return new Finding(null,true);
+        PageBoundary votes = new PageBoundary(w,h,colors);
+        // Save the purely geometric decision before the worker adds any model votes. A late
+        // result cannot change this immutable shape, the draft, or a user's subsequent edit.
+        Finding provisional = new Finding(votes.best(),true,true);
+        if (context == null || Thread.currentThread().isInterrupted()) return provisional;
+        Context app = context.getApplicationContext();
+        InferenceRun run = new InferenceRun();
+        return run.automatic(() -> evaluate(app,w,h,colors,false,false,false,votes,run),
+                provisional, AUTOMATIC_MILLIS);
     }
 
     static Quad find(Context context, int w, int h, int[] colors, boolean retry) {
-        return evaluate(context,w,h,colors,retry,false,false).outline;
+        if (!Detector.supported(w,h,colors)) return null;
+        // Explicit "Find again" retains the full search even on a slow device.
+        return evaluate(context,w,h,colors,retry,false,false,
+                new PageBoundary(w,h,colors),new InferenceRun()).outline;
     }
 
     private static Finding evaluate(Context context, int w, int h, int[] colors, boolean retry,
-                                 boolean live, boolean afterMiss) {
-        if (!Detector.supported(w, h, colors)) return new Finding(null, true);
+                                    boolean live, boolean afterMiss, PageBoundary votes, InferenceRun run) {
+        if (run.stopped()) return new Finding(null,true);
         CornerSession session = context == null ? null : model(context);
-        if (session != null && !Thread.currentThread().isInterrupted()) {
-            PageBoundary proposals = null;
+        if (session != null && !run.stopped()) {
             try {
-                // The viewfinder only needs the cheap exposures; stills keep the full search.
-                proposals = session.candidates(w, h, colors, retry, live);
-                boolean extra = live ? afterMiss && proposals.missing() : retry || proposals.wantsForeground();
-                if (extra && !Thread.currentThread().isInterrupted()) {
+                session.candidates(w,h,colors,retry,live,votes,run);
+                boolean extra = live ? afterMiss && votes.missing() : retry || votes.wantsForeground();
+                if (extra && !run.stopped()) {
                     ForegroundSession region = secondPass(context);
-                    if (region != null) {
-                        PageMask mask = region.predict(w,h,colors);
-                        Quad chosen = proposals.withMask(mask);
-                        return new Finding(chosen, proposals.reviewSuggested(chosen,mask));
+                    if (region != null && !run.stopped()) {
+                        PageMask mask = region.predict(w,h,colors,run);
+                        run.check();
+                        Quad chosen = votes.withMask(mask);
+                        return new Finding(chosen, votes.reviewSuggested(chosen,mask));
                     }
                 }
-                Quad chosen = proposals.best();
-                return new Finding(chosen, proposals.reviewSuggested(chosen,null));
+                Quad chosen = votes.best();
+                return new Finding(chosen, votes.reviewSuggested(chosen,null));
             } catch (OrtException | RuntimeException | LinkageError | OutOfMemoryError e) {
-                if (proposals != null) return new Finding(proposals.best(),true);
-                android.util.Log.w("ChalkakScanner", "Frame analysis using edges");
+                if (run.stopped()) return new Finding(null,true);
+                android.util.Log.w("ChalkakScanner", "Frame analysis using available evidence");
             }
         }
-        return new Finding(Detector.find(w, h, colors),true);
+        return new Finding(votes.best(),true);
     }
 
     static synchronized boolean ready() { return model != null; }

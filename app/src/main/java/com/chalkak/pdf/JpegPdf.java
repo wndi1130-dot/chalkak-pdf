@@ -68,8 +68,15 @@ final class JpegPdf {
         closed = true;
         long xref = position;
         ascii("xref\n0 " + offsets.length + "\n0000000000 65535 f \n");
-        for (int i = 1; i < offsets.length; i++)
-            ascii(String.format(Locale.ROOT, "%010d 00000 n \n", offsets[i]));
+        byte[] row = "0000000000 00000 n \n".getBytes(StandardCharsets.US_ASCII);
+        for (int i = 1; i < offsets.length; i++) {
+            long value = offsets[i];
+            for (int digit = 9; digit >= 0; digit--) {
+                row[digit] = (byte) ('0' + value % 10);
+                value /= 10;
+            }
+            bytes(row);
+        }
         ascii("trailer\n<< /Size " + offsets.length + " /Root 1 0 R >>\nstartxref\n" + xref + "\n%%EOF\n");
         out.flush();
     }

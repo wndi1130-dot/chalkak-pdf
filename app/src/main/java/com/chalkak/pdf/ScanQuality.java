@@ -4,6 +4,7 @@ import java.util.Arrays;
 
 /** Hints are advisory. The shutter is always manual and never waits for detection. */
 final class ScanQuality {
+    static final double MIN_KEEP_AREA = .14;
     enum Advice {
         SEARCH("종이 전체가 보이게 맞춰 주세요"),
         NEAR("종이가 조금 더 크게 보이게 해 주세요"),
@@ -12,6 +13,7 @@ final class ScanQuality {
         GLARE("빛이 반사돼요. 각도를 조금 바꿔 보세요"),
         DARK("어두워요. 조금 더 밝혀 주세요"),
         LEVEL("휴대폰을 종이와 나란히 맞춰 보세요"),
+        FOCUS("글자가 흐려요. 화면을 눌러 초점을 맞춰 주세요"),
         READY("테두리를 찾았어요. 찍어 주세요");
 
         final String text;
@@ -23,8 +25,41 @@ final class ScanQuality {
         return false;
     }
 
+    // A printed grid or text continues through a proposed cut as several short dark crossings
+    // with light paper on either side. A single shadow, binding or frame is not such evidence.
+    static boolean crossesPrint(Quad q, int[] rgb, int w, int h) {
+        if (q == null || !Detector.supported(w,h,rgb)) return false;
+        int reach = Math.max(2, Math.min(w,h)/115);
+        float[] p = q.pixels(w,h);
+        for (int k=0;k<8;k+=2) {
+            int j=(k+2)&7;
+            double dx=p[j]-p[k], dy=p[j+1]-p[k+1], length=Math.hypot(dx,dy);
+            if (length < 48) continue;
+            double tx=dx/length, ty=dy/length;
+            int crossings=0;
+            for (int s=reach*2; s<length-2*reach; s++) {
+                double x=p[k]+s*tx, y=p[k+1]+s*ty;
+                if (x<reach*2 || x>=w-reach*2 || y<reach*2 || y>=h-reach*2) continue;
+                boolean ink=true;
+                for (int sign=-1;sign<=1;sign+=2) {
+                    double cx=x-sign*ty*reach*.65, cy=y+sign*tx*reach*.65;
+                    int center=PaperTone.gray(rgb[(int)cy*w+(int)cx]);
+                    if (center>155) { ink=false; break; }
+                    int before=PaperTone.gray(rgb[(int)(cy-ty*reach)*w+(int)(cx-tx*reach)]);
+                    int after=PaperTone.gray(rgb[(int)(cy+ty*reach)*w+(int)(cx+tx*reach)]);
+                    if (Math.min(before,after)<Math.max(168,center+54)) { ink=false; break; }
+                }
+                if (ink) {
+                    if (++crossings>=2) return true;
+                    s+=reach*3;
+                }
+            }
+        }
+        return false;
+    }
+
     static boolean canKeep(Page page) {
-        return !page.review && !page.blurry && page.detected != null && !atEdge(page.crop) && Quad.area(page.crop.coordinates()) >= 0.14;
+        return !page.review && !page.blurry && page.detected != null && !atEdge(page.crop) && Quad.area(page.crop.coordinates()) >= MIN_KEEP_AREA;
     }
 
     static int[] meteringBox(float x, float y, int sensorTurn, int displayTurn,
@@ -70,6 +105,8 @@ final class ScanQuality {
             double b = Math.hypot((q.x(i+2)-q.x((i+3)%4))*w,(q.y(i+2)-q.y((i+3)%4))*h);
             if (Math.min(a,b) < .68 * Math.max(a,b)) return Advice.LEVEL;
         }
+        if (crossesPrint(q, raw, w, h)) return Advice.MARGIN;
+        if (PaperTone.blurry(raw, w, h, q)) return Advice.FOCUS;
         return Advice.READY;
     }
 }

@@ -9,7 +9,6 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.Arrays;
-import java.util.Collections;
 
 /** A second opinion on the outline, useful when a dark cover contains a high-contrast picture. */
 final class ForegroundSession implements AutoCloseable {
@@ -30,7 +29,7 @@ final class ForegroundSession implements AutoCloseable {
         try (OrtSession.SessionOptions opts = new OrtSession.SessionOptions()) {
             opts.setIntraOpNumThreads(2);
             opts.setInterOpNumThreads(1);
-            opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT);
+            opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
             model = env.createSession(weights, opts);
             inputName = model.getInputNames().iterator().next();
         }
@@ -68,11 +67,16 @@ final class ForegroundSession implements AutoCloseable {
         input.rewind();
     }
 
-    synchronized PageMask predict(int w, int h, int[] rgb) throws OrtException {
+    PageMask predict(int w, int h, int[] rgb) throws OrtException {
+        return predict(w,h,rgb,new InferenceRun());
+    }
+
+    synchronized PageMask predict(int w, int h, int[] rgb, InferenceRun run) throws OrtException {
+        run.check();
         try {
             sample(w,h,rgb);
             try (OnnxTensor data = OnnxTensor.createTensor(env,input,new long[]{1,3,SIZE,SIZE});
-                    OrtSession.Result outputs = model.run(Collections.singletonMap(inputName,data))) {
+                    OrtSession.Result outputs = run.infer(model,inputName,data)) {
                 FloatBuffer map = ((OnnxTensor)outputs.get(0)).getFloatBuffer();
                 byte[] confidence = new byte[SIZE*SIZE];
                 for (int i=0;i<confidence.length;i++)

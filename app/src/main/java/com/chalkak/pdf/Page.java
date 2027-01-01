@@ -5,7 +5,7 @@ import java.util.UUID;
 /** The original JPEG remains unchanged until the draft is discarded or exported. */
 final class Page {
     enum Tone {
-        PAPER("문서"), COLOR("원본색"), MONO("흑백");
+        PAPER("문서"), COLOR("원본색"), MONO("흑백"), CLEAN("서류 정리");
         final String title;
         Tone(String title) { this.title = title; }
     }

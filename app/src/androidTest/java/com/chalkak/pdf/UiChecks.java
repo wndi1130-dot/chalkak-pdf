@@ -141,6 +141,27 @@ final class UiChecks {
             awaitImage(ScanActivity.Screen.REVIEW, 1);
             check(isolated.read().current().crop.equals(prior.crop) && isolated.read().current().tone==prior.tone,
                     "One-tap correction did not restore");
+            ui(() -> {
+                Draft current = (Draft)value("draft");
+                activity.update(current.replace(current.current().tone(Page.Tone.CLEAN)));
+                return null;
+            });
+            awaitImage(ScanActivity.Screen.REVIEW, 1);
+            shot("clean-review");
+            check(isolated.read().current().tone == Page.Tone.CLEAN, "Cleanup setting not stored");
+            ui(() -> { invoke("wholeOrPrevious"); return null; });
+            awaitImage(ScanActivity.Screen.REVIEW, 1);
+            check(isolated.read().current().tone == Page.Tone.COLOR, "Original view is still processed");
+            ui(() -> { invoke("wholeOrPrevious"); return null; });
+            awaitImage(ScanActivity.Screen.REVIEW, 1);
+            check(isolated.read().current().tone == Page.Tone.CLEAN
+                    && isolated.read().current().crop.equals(prior.crop), "Cleanup comparison lost the crop");
+            ui(() -> {
+                Draft current = (Draft)value("draft");
+                activity.update(current.replace(prior));
+                return null;
+            });
+            awaitImage(ScanActivity.Screen.REVIEW, 1);
             ui(() -> { invoke("crop"); return null; });
             awaitImage(ScanActivity.Screen.CROP, 1);
             SystemClock.sleep(200);
@@ -157,18 +178,22 @@ final class UiChecks {
             await("both thumbnails", () -> loadedImages((View) value("host")) >= 2);
             SystemClock.sleep(180);
             shot("pages");
+            DocumentView displayed = ui(() -> (DocumentView)value("document"));
             ui(() -> {
                 Draft d = (Draft) value("draft");
                 activity.update(d.move(0));
                 return null;
             });
             awaitImage(ScanActivity.Screen.REVIEW, 2);
+            check(ui(() -> value("document")==displayed && ((Draft)value("draft")).index==0),
+                    "Moving an unchanged page discarded its preview");
             ui(() -> {
                 Draft d = (Draft) value("draft");
                 activity.update(d.select(1));
                 return null;
             });
             awaitImage(ScanActivity.Screen.REVIEW, 2);
+            check(ui(() -> value("document")!=displayed), "Selection kept another page's preview");
             ui(() -> { activity.export(); activity.export(); return null; });
             await("PDF saved", () -> at(ScanActivity.Screen.DONE));
             Library.Saved saved = ui(() -> (Library.Saved) value("saved"));
@@ -295,8 +320,14 @@ final class UiChecks {
             boolean overlay = ui(() -> ((DocumentView) value("guide")).outline() != null);
             Quad hint = ui(() -> ((DocumentView) value("guide")).outline());
             CameraFeed activeFeed = ui(() -> (CameraFeed) value("feed"));
-            ui(() -> { invoke("takePhoto"); return null; });
+            long shotAt = SystemClock.elapsedRealtime();
+            Quad selectedAtShutter = ui(() -> {
+                invoke("takePhoto");
+                return activeFeed.confirmedPreview();
+            });
             awaitImage(ScanActivity.Screen.REVIEW, 1);
+            check(selectedAtShutter == activeFeed.confirmedPreview(), "JPEG latency invalidated the shutter hint");
+            test.note("Shutter to loaded review: " + (SystemClock.elapsedRealtime() - shotAt) + " ms");
             Field feedback = CameraFeed.class.getDeclaredField("soundReleaseAt");
             feedback.setAccessible(true);
             check(feedback.getLong(activeFeed)>0, "A delivered photo missed shutter feedback");

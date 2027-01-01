@@ -13,6 +13,7 @@ final class Detector {
     private final int[] histogram = new int[256];
     private Quad best;
     private double bestRank;
+    private boolean examiningLayer;
     private final ExampleSink examples;
     private java.util.List<Quad> maskShapes;
 
@@ -187,6 +188,38 @@ final class Detector {
         int need = (int) ((w - 2) * (h - 2) * fraction);
         for (int i = 0; i < 256; i++) if ((need -= histogram[i]) <= 0) return i;
         return 255;
+    }
+
+    // A second white sheet can join the main component at every global exposure. On an
+    // ambiguous stack, check the brightest paper plane without replacing the original result.
+    Quad brightLayer() {
+        int high = percentile(.96);
+        if (high < 165) return null;
+        int threshold = high - Math.max(7,(high - percentile(.04))/12);
+        Quad prior = best;
+        double priorRank = bestRank;
+        try {
+            best = null;
+            bestRank = 0;
+            examiningLayer = true;
+            for (int i=0;i<gray.length;i++) mask[i] = (byte)((gray[i]&255) > threshold ? 1 : 0);
+            components();
+            if (best == null) {
+                // A dark header or side stripe may have split the brightest region. Include
+                // the adjacent pale shade, retaining the same perimeter and overlap tests.
+                int upper = percentile(.90);
+                int lower = upper - Math.max(6,(upper - percentile(.04))/8);
+                if (lower >= 130 && lower < threshold-3) {
+                    for (int i=0;i<gray.length;i++) mask[i] = (byte)((gray[i]&255) > lower ? 1 : 0);
+                    components();
+                }
+            }
+            return best;
+        } finally {
+            examiningLayer = false;
+            best = prior;
+            bestRank = priorRank;
+        }
     }
 
     Quad detect() {
@@ -426,6 +459,16 @@ final class Detector {
         double[] features = {average, weakest, brightness, consistency, squared, minAngle, area, frameEdges / 4.0};
         if (examples != null) examples.accept(q, features);
         if (frameEdges > 0 || weakest < 0.28 || minAngle < 0.50 || average < 0.54 || area < 0.085) return;
+        if (examiningLayer) {
+            // A dark heading can occupy one edge. Require a consistently brighter paper plane
+            // across the perimeter. The caller also verifies overlap and the physical margins.
+            double rank = average + .4*weakest + .2*consistency + .2*area;
+            if (weakest >= .38 && average > .74 && brightness > .58 && consistency > .58 && rank > bestRank) {
+                bestRank = rank;
+                best = q;
+            }
+            return;
+        }
         double confidence = OutlineModel.probability(features);
         double rank = confidence * (0.35 + area * 0.65) * (0.5 + average * 0.5);
         if (confidence >= 0.65 && rank > bestRank) { bestRank = rank; best = q; }

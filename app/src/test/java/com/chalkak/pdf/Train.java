@@ -42,5 +42,6 @@ public final class Train {
         System.out.println("600 synthetic pages: " + pos + " positive, " + neg + " negative outlines");
         for (double weight : weights) System.out.printf(Locale.ROOT, "%.8f, ", weight);
         System.out.println();
+        TrainMargins.main(args);
     }
 }
