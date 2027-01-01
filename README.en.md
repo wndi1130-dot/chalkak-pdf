@@ -78,6 +78,6 @@ I measured auto-cropping on photos and video frames from [FairScan dataset v2.1]
 - The [DocAligner LCNet100 weights](https://huggingface.co/kittypdf/DocAligner-ONNX) are an Apache License 2.0 model from DocsaidLab. The build checks the fingerprint of the original 4,767,987-byte weights file.
 - The [small U²-Net model](https://github.com/NathanUA/U-2-Net) used for busy backgrounds and dark covers comes as an ONNX file from the [rembg release](https://github.com/danielgatis/rembg/releases/tag/v0.0.0). Its Apache 2.0 and MIT notices are included in the APK.
 - [ONNX Runtime 1.23.2](https://github.com/microsoft/onnxruntime/tree/v1.23.2) is MIT-licensed. Licenses and notices for all components ship in the APK under assets/licenses.
-- The code in this repository itself is not released under any open-source license.
+- The code in this repository is under the [MIT License](LICENSE).
 
 <sub>Made by [Gwijebi](https://wndi1130-dot.github.io/).</sub>

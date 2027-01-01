@@ -76,6 +76,6 @@ flowchart LR
 - [DocAligner LCNet100 가중치](https://huggingface.co/kittypdf/DocAligner-ONNX)는 DocsaidLab이 Apache License 2.0으로 낸 모델임. 빌드할 때 4,767,987바이트짜리 원본 가중치가 맞는지 지문으로 확인함.
 - 배경이 복잡하거나 표지가 어두울 때 쓰는 [U²-Net 소형 모델](https://github.com/NathanUA/U-2-Net)은 [rembg 배포본](https://github.com/danielgatis/rembg/releases/tag/v0.0.0)의 ONNX 파일을 가져다 씀. Apache 2.0과 MIT 고지를 APK에 넣었음.
 - [ONNX Runtime 1.23.2](https://github.com/microsoft/onnxruntime/tree/v1.23.2)는 MIT 라이선스임. 구성 요소별 라이선스와 고지는 APK의 assets/licenses에 같이 들어 있음.
-- 이 저장소의 코드 자체에는 따로 오픈소스 이용 허락을 붙이지 않았음.
+- 이 저장소의 코드는 [MIT 라이선스](LICENSE)를 따름.
 
 <sub>[귀제비](https://wndi1130-dot.github.io/)가 만들었음</sub>
